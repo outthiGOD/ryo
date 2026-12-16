@@ -1,5 +1,5 @@
 # Конфигурация и пресеты для `ryo` (Magnitude + Microsoft FreeHand Web + ComfyUI)
-# Редактировать: `ryo presets edit`
+# Редактировать: `ryo preset edit`
 
 [general]
 default_preset = "agent"
@@ -15,14 +15,14 @@ idle_timeout_minutes = 20
 browser_app_mode = true
 
 # ---------------------------------------------------------------------------
-# Пресеты для Qwen4-35B-A3B-Uncensored (AtomicChat, v6, AD-IQ3_S — 31.1 GB)
+# Пресеты для Qwen4-35B-A3B-Uncensored (AtomicChat v6, AD-IQ3_S — 31.1 GB)
+# Нативный контекст модели — 1M токенов; по умолчанию ставим 128k / 64k под 12 GB VRAM + 32 GB RAM.
 # ВАЖНО: шаблон Qwen4 принимает только reasoning_effort: off | low | high | xhigh
 # ---------------------------------------------------------------------------
 
 [presets.agent]
 description = "Системный агент + код + чат (основной режим)"
 hf_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S"
-# Заполняется автоматически после загрузки или по точному ID из `magnitude models list`
 model_match = "Qwen4-35B-A3B-Uncensored"
 context = "128k"
 vram_reserve = "2G"
@@ -88,6 +88,6 @@ top_k = 20
 min_p = 0.0
 compaction_enabled = true
 compaction_threshold = 52000
-compaction_keep_recent = 14000
+compaction_keep_recent = 12000
 bash_timeout_s = 120
 prompt_profile = "chat"

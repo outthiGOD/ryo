@@ -1,8 +1,10 @@
 """Command-line interface for `ryo`."""
 from __future__ import annotations
 
+import getpass
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,12 +30,15 @@ from ryo.config import (
     freehand_url_file,
     info,
     load_config,
+    load_config_safe,
     load_state,
+    magnitude_endpoint,
     ok,
     parse_context_tokens,
     presets_file,
     run_cmd,
     save_state,
+    system_resources,
     warn,
 )
 
@@ -62,6 +67,10 @@ def open_url(url: str, *, app_mode: bool = False) -> None:
         print(f"Открой в браузере: {url}")
 
 
+class NoInteractiveUIError(RuntimeError):
+    """Raised when `--dmenu` is requested without a GUI launcher and without an interactive TTY."""
+
+
 def pick_item(items: list[str], prompt: str, *, dmenu: bool = False) -> str | None:
     if not items:
         return None
@@ -78,6 +87,11 @@ def pick_item(items: list[str], prompt: str, *, dmenu: bool = False) -> str | No
             if b:
                 proc = subprocess.run([b, *l_args], input="\n".join(items) + "\n", text=True, capture_output=True)
                 return proc.stdout.strip() or None
+        if not sys.stdin.isatty():
+            raise NoInteractiveUIError(
+                "Не найден GUI-лаунчер (wofi / fuzzel / rofi) и нет интерактивного терминала (TTY). "
+                "Установи, например: sudo pacman -S wofi"
+            )
 
     fzf = shutil.which("fzf")
     if fzf and sys.stdin.isatty():
@@ -88,6 +102,9 @@ def pick_item(items: list[str], prompt: str, *, dmenu: bool = False) -> str | No
             capture_output=True,
         )
         return proc.stdout.strip() or None
+
+    if not sys.stdin.isatty():
+        raise NoInteractiveUIError("Интерактивный ввод недоступен (stdin не является TTY).")
 
     print(f"\n{C_BOLD}{prompt}:{C_RESET}")
     for idx, item in enumerate(items, 1):
@@ -109,12 +126,20 @@ def stop_comfy_if_running() -> None:
         time.sleep(1.5)
 
 
+def _format_gpu_short(gpu: dict[str, Any] | None) -> tuple[str, str]:
+    if not gpu:
+        return "?", "?"
+    vram_s = f"{gpu['vram_used_mib'] / 1024:.1f}G" if gpu.get("vram_used_mib") is not None else "?"
+    temp_s = f"{gpu['temp_c']}°C" if gpu.get("temp_c") is not None else "?"
+    return vram_s, temp_s
+
+
 # ---------------------------------------------------------------------------
 # Subcommands
 # ---------------------------------------------------------------------------
 
 def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = True) -> None:
-    presets = cfg.get("presets", {})
+    presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
     if preset_name not in presets:
         err(f"Пресет '{preset_name}' не найден. Доступные: {', '.join(presets.keys())}")
         raise SystemExit(1)
@@ -123,12 +148,13 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
     stop_comfy_if_running()
     magnitude.ensure_running(cfg)
 
-    vram_reserve = str(preset.get("vram_reserve", cfg["general"].get("default_vram_reserve", "2G")))
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
+    vram_reserve = str(preset.get("vram_reserve", general.get("default_vram_reserve", "2G")))
     run_cmd([magnitude.mag_bin(), "memory", "set", "--vram-reserve", vram_reserve])
 
     model_id = magnitude.resolve_model_id(cfg, preset.get("model_match"))
+    ctx = str(preset.get("context", "128k"))
     if model_id:
-        ctx = str(preset.get("context", "128k"))
         run_cmd([magnitude.mag_bin(), "models", "context", model_id, ctx])
         drafter = preset.get("drafter")
         if drafter:
@@ -144,19 +170,26 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
             f"Скачай её командой: ryo pull {preset.get('hf_repo')}"
         )
 
-    freehand.sync_preset(cfg, preset, model_id)
+    try:
+        fh_cfg = freehand.sync_preset(cfg, preset, model_id)
+    except freehand.FreeHandConfigError as exc:
+        err(str(exc))
+        raise SystemExit(1)
+
     state = load_state()
     state["active_preset"] = preset_name
     if model_id:
         state["active_model"] = model_id
     save_state(state)
 
+    comp_th = (fh_cfg.get("compaction") or {}).get("threshold_tokens")
     summary = (
         f"Пресет {preset_name} активен "
         f"(effort={preset.get('reasoning_effort')}, temp={preset.get('temperature')}, "
-        f"ctx={preset.get('context')}, vram={vram_reserve})"
+        f"ctx={ctx}, compaction={comp_th}, vram={vram_reserve})"
     )
     ok(summary)
+    info("Изменения применятся к новым беседам в FreeHand Web (открытые сессии сохраняют свой снимок настроек).")
     notify.send("ryo — пресет обновлён", summary)
 
 
@@ -164,17 +197,26 @@ def cmd_open(cfg: dict[str, Any], args: list[str]) -> int:
     stop_comfy_if_running()
     magnitude.ensure_running(cfg)
     state = load_state()
-    preset_name = state.get("active_preset") or cfg["general"].get("default_preset", "agent")
-    preset = cfg["presets"].get(preset_name, next(iter(cfg["presets"].values())))
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
+    presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
+    preset_name = state.get("active_preset") or general.get("default_preset", "agent")
+    preset = presets.get(preset_name) or (next(iter(presets.values())) if presets else {})
 
     model_id = state.get("active_model") or magnitude.resolve_model_id(cfg, preset.get("model_match"))
     if model_id and not magnitude.is_model_loaded(model_id):
         info(f"Поднимаю модель {C_BOLD}{model_id}{C_RESET}...")
         run_cmd([magnitude.mag_bin(), "models", "load", model_id], capture=False)
 
-    freehand.sync_preset(cfg, preset, model_id)
+    # Preserve settings changed in FreeHand UI; only sync automatically on first setup
+    if not freehand.is_configured_for_magnitude(cfg) and preset:
+        try:
+            freehand.sync_preset(cfg, preset, model_id)
+        except freehand.FreeHandConfigError as exc:
+            err(str(exc))
+            return 1
+
     url = freehand.ensure_web_running(cfg)
-    app_mode = bool(cfg["general"].get("browser_app_mode", True)) and "--tab" not in args
+    app_mode = bool(general.get("browser_app_mode", True)) and "--tab" not in args
     ok(f"FreeHand Web готов: {url}")
     if "--no-open" not in args:
         open_url(url, app_mode=app_mode)
@@ -183,38 +225,50 @@ def cmd_open(cfg: dict[str, Any], args: list[str]) -> int:
 
 def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
     use_dmenu = "--dmenu" in args or not sys.stdin.isatty()
-    actions = [
-        "1. Открыть FreeHand Web (чат + агент)",
-        "2. Переключить пресет (agent / deep / chat / fast)",
-        "3. Выбрать / запустить модель",
-        "4. Запустить ComfyUI (с авто-выгрузкой LLM)",
-        "5. Выгрузить модель из VRAM (stop)",
-        "6. Освободить GPU полностью (off / gaming)",
-        "7. Запустить бенчмарк скорости (bench)",
-        "8. Показать статус (status)",
+    menu_entries = [
+        ("open", "Открыть FreeHand Web (чат + агент)"),
+        ("preset", "Переключить пресет (agent / deep / chat / fast)"),
+        ("start", "Выбрать / запустить модель"),
+        ("comfy", "Запустить ComfyUI (с авто-выгрузкой LLM)"),
+        ("stop", "Выгрузить модель из VRAM (stop)"),
+        ("off", "Освободить GPU полностью (off / gaming)"),
+        ("bench", "Запустить бенчмарк скорости (bench)"),
+        ("status", "Показать статус (status)"),
     ]
-    choice = pick_item(actions, "ryo control", dmenu=use_dmenu)
+    labels = [label for _, label in menu_entries]
+    try:
+        choice = pick_item(labels, "ryo control", dmenu=use_dmenu)
+    except NoInteractiveUIError as exc:
+        err(str(exc))
+        notify.send("ryo menu — ошибка", str(exc), urgency="critical")
+        return 1
     if not choice:
         return 0
-    if choice.startswith("1."):
+    action_map = {label: key for key, label in menu_entries}
+    action = action_map.get(choice)
+    if action == "open":
         return cmd_open(cfg, [])
-    if choice.startswith("2."):
-        presets = list(cfg.get("presets", {}).keys())
-        p = pick_item(presets, "Выбери пресет", dmenu=use_dmenu)
+    if action == "preset":
+        presets = list((cfg.get("presets") or {}).keys())
+        try:
+            p = pick_item(presets, "Выбери пресет", dmenu=use_dmenu)
+        except NoInteractiveUIError as exc:
+            err(str(exc))
+            return 1
         if p:
             apply_preset(cfg, p)
         return 0
-    if choice.startswith("3."):
+    if action == "start":
         return cmd_start(cfg, ["--dmenu"] if use_dmenu else [])
-    if choice.startswith("4."):
+    if action == "comfy":
         return cmd_comfy(cfg, [])
-    if choice.startswith("5."):
+    if action == "stop":
         return cmd_stop(cfg, [])
-    if choice.startswith("6."):
+    if action == "off":
         return cmd_off(cfg, [])
-    if choice.startswith("7."):
+    if action == "bench":
         return bench.run_benchmark(cfg)
-    if choice.startswith("8."):
+    if action == "status":
         return cmd_status(cfg, [])
     return 0
 
@@ -232,32 +286,49 @@ def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
         if not ids:
             err("В Magnitude нет скачанных моделей. Скачай: ryo pull AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S")
             return 1
-        target = pick_item(ids, "Выбери модель для запуска", dmenu=use_dmenu)
+        try:
+            target = pick_item(ids, "Выбери модель для запуска", dmenu=use_dmenu)
+        except NoInteractiveUIError as exc:
+            err(str(exc))
+            return 1
         if not target:
             return 0
 
     state = load_state()
-    preset_name = state.get("active_preset") or cfg["general"].get("default_preset", "agent")
-    preset = cfg["presets"].get(preset_name, {})
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
+    presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
+    preset_name = state.get("active_preset") or general.get("default_preset", "agent")
+    preset = presets.get(preset_name, {})
 
-    vram_reserve = str(preset.get("vram_reserve", cfg["general"].get("default_vram_reserve", "2G")))
+    vram_reserve = str(preset.get("vram_reserve", general.get("default_vram_reserve", "2G")))
+    ctx = str(preset.get("context", "128k"))
     run_cmd([magnitude.mag_bin(), "memory", "set", "--vram-reserve", vram_reserve])
-    info(f"Загружаю модель {C_BOLD}{target}{C_RESET}...")
+    run_cmd([magnitude.mag_bin(), "models", "context", target, ctx])
+    if preset.get("drafter"):
+        run_cmd([magnitude.mag_bin(), "models", "drafter", target, str(preset["drafter"])])
+
+    info(f"Загружаю модель {C_BOLD}{target}{C_RESET} (контекст {ctx}, резерв VRAM {vram_reserve})...")
     res = run_cmd([magnitude.mag_bin(), "models", "load", target], capture=False)
     if res.returncode != 0:
         return res.returncode
 
-    freehand.sync_preset(cfg, preset, target)
+    try:
+        freehand.sync_preset(cfg, preset, target)
+    except freehand.FreeHandConfigError as exc:
+        err(str(exc))
+        return 1
+
     state["active_model"] = target
     save_state(state)
-    ok(f"Модель активна и прописана в FreeHand: {target}")
-    notify.send("ryo — модель загружена", target)
+    ok(f"Модель активна и прописана в FreeHand: {target} (контекст {ctx})")
+    info("Изменения применятся к новым беседам в FreeHand Web.")
+    notify.send("ryo — модель загружена", f"{target} ({ctx})")
     return 0
 
 
-def cmd_stop(_cfg: dict[str, Any], _args: list[str]) -> int:
+def cmd_stop(cfg: dict[str, Any], _args: list[str]) -> int:
     info("Выгружаю LLM-модель из VRAM...")
-    magnitude.stop_model()
+    magnitude.stop_model(cfg)
     ok("Модель выгружена (сервис Magnitude продолжает ждать в фоне).")
     notify.send("ryo — VRAM освобождена", "LLM-модель выгружена из видеопамяти.")
     return 0
@@ -267,6 +338,12 @@ def cmd_pull(cfg: dict[str, Any], args: list[str]) -> int:
     if not args:
         err("Укажи модель с Hugging Face, например:\n  ryo pull AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S")
         return 1
+    res_info = system_resources(Path.home() / ".magnitude")
+    if res_info["disk_free_gb"] is not None and res_info["disk_free_gb"] < 35.0:
+        warn(
+            f"На диске осталось {res_info['disk_free_gb']} GB свободного места — "
+            "для Qwen4-35B (AD-IQ3_S ~31.1 GB) рекомендуется минимум 38–40 GB."
+        )
     magnitude.ensure_running(cfg)
     ref = args[0]
     info(f"Проверяю совместимость {ref} с RTX 5070...")
@@ -279,18 +356,30 @@ def cmd_pull(cfg: dict[str, Any], args: list[str]) -> int:
 
 
 def cmd_preset(cfg: dict[str, Any], args: list[str]) -> int:
-    presets = cfg.get("presets", {})
+    presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     state = load_state()
-    active = state.get("active_preset") or cfg["general"].get("default_preset", "agent")
+    active = state.get("active_preset") or general.get("default_preset", "agent")
 
     if not args or args[0] == "list":
         print(f"\n{C_BOLD}Доступные пресеты ({presets_file()}):{C_RESET}")
         for name, p in presets.items():
             mark = f"{C_GREEN}●{C_RESET}" if name == active else f"{C_DIM}○{C_RESET}"
+            try:
+                ctx_tok = parse_context_tokens(p.get("context")) or 131072
+            except ValueError:
+                ctx_tok = 131072
+            eff_comp = freehand.compute_compaction(
+                ctx_tok,
+                preset_threshold=int(p["compaction_threshold"]) if p.get("compaction_threshold") is not None else None,
+                preset_keep=int(p["compaction_keep_recent"]) if p.get("compaction_keep_recent") is not None else None,
+                enabled=bool(p.get("compaction_enabled", True)),
+            )
             print(
                 f"  {mark} {C_BOLD}{name:<10}{C_RESET} "
-                f"ctx={p.get('context','?'):<5} effort={p.get('reasoning_effort','?'):<5} "
-                f"temp={p.get('temperature','?')}  {C_DIM}— {p.get('description','')}{C_RESET}"
+                f"ctx={str(p.get('context', '?')):<5} effort={str(p.get('reasoning_effort', '?')):<5} "
+                f"temp={p.get('temperature', '?')} comp@{eff_comp['threshold_tokens']} "
+                f"{C_DIM}— {p.get('description', '')}{C_RESET}"
             )
         print()
         return 0
@@ -309,62 +398,108 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
             "Использование:\n"
             "  ryo set vram <1.5G|2G|4G>            — резерв VRAM на RTX 5070\n"
             "  ryo set ctx <64k|128k|256k|auto>     — контекст активной модели (+ compaction)\n"
-            "  ryo set temp <0.0..1.5>              — температура в FreeHand\n"
+            "  ryo set temp <0.0..2.0>              — температура в FreeHand\n"
             "  ryo set effort <off|low|high|xhigh>  — уровень размышления Qwen4\n"
             "  ryo set idle <минуты>                — автовыгрузка модели при простое"
         )
         return 1
 
     key, val = args[0].lower(), args[1]
-    magnitude.ensure_running(cfg)
-    state = load_state()
-    model_id = state.get("active_model") or magnitude.resolve_model_id(cfg, None)
 
     if key == "vram":
+        if not re.fullmatch(r"(?:auto|\d+(?:\.\d+)?[GMKgmк]?)", val):
+            err(f"Некорректное значение VRAM: {val!r} (пример: 1.5G, 2G, 4G, auto)")
+            return 1
+        magnitude.ensure_running(cfg)
         res = run_cmd([magnitude.mag_bin(), "memory", "set", "--vram-reserve", val], capture=False)
         if res.returncode == 0:
             ok(f"Резерв VRAM установлен: {val}")
         return res.returncode
 
     if key in ("ctx", "context"):
+        try:
+            ctx_tokens = parse_context_tokens(val)
+        except ValueError as exc:
+            err(str(exc))
+            return 1
+
+        magnitude.ensure_running(cfg)
+        state = load_state()
+        model_id = state.get("active_model") or magnitude.resolve_model_id(cfg, None)
         if not model_id:
             err("Нет активной модели.")
             return 1
+
         res = run_cmd([magnitude.mag_bin(), "models", "context", model_id, val], capture=False)
         if res.returncode != 0:
             return res.returncode
-        ctx_tokens = parse_context_tokens(val)
-        if ctx_tokens:
-            freehand.update_context(ctx_tokens)
-        ok(f"Контекст для {model_id} установлен: {val} (FreeHand context_window и compaction синхронизированы)")
+
+        if ctx_tokens is not None:
+            try:
+                fh_cfg = freehand.update_context(ctx_tokens)
+            except freehand.FreeHandConfigError as exc:
+                err(str(exc))
+                return 1
+            comp_th = (fh_cfg.get("compaction") or {}).get("threshold_tokens")
+            ok(f"Контекст для {model_id}: {val} ({ctx_tokens} tok; FreeHand compaction@{comp_th})")
+        else:
+            ok(f"Контекст для {model_id} в Magnitude установлен в auto (FreeHand context_window оставлен без изменений).")
+        info("Изменения применятся к новым беседам в FreeHand Web.")
         return 0
 
     if key == "idle":
         try:
             minutes = int(val)
-            if minutes < 1:
+            if not (1 <= minutes <= 65535):
                 raise ValueError
         except ValueError:
-            err("Укажи целое число минут >= 1.")
+            err("Укажи целое число минут от 1 до 65535.")
             return 1
         magnitude.set_idle_timeout(minutes)
-        systemd.restart(SVC_MAGNITUDE)
-        ok(f"Автовыгрузка модели установлена на {minutes} мин (Magnitude перезапущен).")
+        if systemd.is_active(SVC_MAGNITUDE):
+            systemd.restart(SVC_MAGNITUDE)
+            ok(f"Автовыгрузка модели: {minutes} мин (Magnitude перезапущен).")
+        else:
+            ok(f"Автовыгрузка модели сохранена ({minutes} мин; применится при запуске Magnitude).")
         return 0
 
-    if key in ("temp", "temperature", "effort"):
-        with freehand.config_lock():
-            fh_cfg = freehand.read_config()
-            if key in ("temp", "temperature"):
-                fh_cfg.setdefault("request_extra", {})["temperature"] = float(val)
-                ok(f"Температура FreeHand: {val}")
-            else:
-                if val not in ("off", "none", "low", "high", "xhigh"):
-                    err("Для Qwen4 допустимы только: off, low, high, xhigh")
-                    return 1
+    if key in ("temp", "temperature"):
+        try:
+            t = float(val)
+        except ValueError:
+            err(f"Некорректная температура: {val!r}. Укажи число от 0.0 до 2.0 (например: 0.35).")
+            return 1
+        if not (0.0 <= t <= 2.0):
+            err(f"Температура {t} вне допустимого диапазона 0.0..2.0.")
+            return 1
+        try:
+            with freehand.config_lock():
+                fh_cfg = freehand.read_config()
+                req_extra = fh_cfg.setdefault("request_extra", {})
+                if not isinstance(req_extra, dict):
+                    req_extra = {}
+                    fh_cfg["request_extra"] = req_extra
+                req_extra["temperature"] = t
+                freehand.write_config(fh_cfg)
+        except freehand.FreeHandConfigError as exc:
+            err(str(exc))
+            return 1
+        ok(f"Температура FreeHand: {t} (применится к новым беседам)")
+        return 0
+
+    if key == "effort":
+        if val not in ("off", "none", "low", "high", "xhigh"):
+            err("Для Qwen4 допустимы только: off, low, high, xhigh")
+            return 1
+        try:
+            with freehand.config_lock():
+                fh_cfg = freehand.read_config()
                 freehand.apply_qwen4_effort(fh_cfg, val)
-                ok(f"reasoning_effort FreeHand: {val}")
-            freehand.write_config(fh_cfg)
+                freehand.write_config(fh_cfg)
+        except freehand.FreeHandConfigError as exc:
+            err(str(exc))
+            return 1
+        ok(f"reasoning_effort FreeHand: {val} (применится к новым беседам)")
         return 0
 
     err(f"Неизвестный параметр: {key}")
@@ -372,7 +507,8 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
 
 
 def cmd_comfy(cfg: dict[str, Any], args: list[str]) -> int:
-    port = int(cfg["general"].get("comfyui_port", 8188))
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
+    port = int(general.get("comfyui_port", 8188))
     if args and args[0] == "stop":
         info("Останавливаю ComfyUI...")
         systemd.stop(SVC_COMFYUI)
@@ -380,13 +516,13 @@ def cmd_comfy(cfg: dict[str, Any], args: list[str]) -> int:
         notify.send("ryo — ComfyUI остановлен", "RTX 5070 освобождена.")
         return 0
 
-    comfy_dir = Path(cfg["general"].get("comfyui_dir", "~/.local/share/comfyui")).expanduser()
+    comfy_dir = Path(str(general.get("comfyui_dir", "~/.local/share/comfyui"))).expanduser()
     if not (comfy_dir / "main.py").is_file():
         err(f"ComfyUI не установлен в {comfy_dir}. Запусти install.sh (без --skip-comfy).")
         return 1
 
     info("Выгружаю LLM из Magnitude (арбитраж 12 GB VRAM)...")
-    magnitude.stop_model()
+    magnitude.stop_model(cfg)
     time.sleep(1.0)
 
     if not systemd.is_active(SVC_COMFYUI):
@@ -406,14 +542,15 @@ def cmd_comfy(cfg: dict[str, Any], args: list[str]) -> int:
     return 0
 
 
-def cmd_off(_cfg: dict[str, Any], _args: list[str]) -> int:
+def cmd_off(cfg: dict[str, Any], _args: list[str]) -> int:
     info("Освобождаю RTX 5070 (выгружаю LLM + останавливаю ComfyUI)...")
-    magnitude.stop_model()
+    magnitude.stop_model(cfg)
     if systemd.is_active(SVC_COMFYUI):
         systemd.stop(SVC_COMFYUI)
     gpu = magnitude.query_nvidia()
-    if gpu:
-        msg = f"{gpu['vram_used_mib']}/{gpu['vram_total_mib']} MiB (свободно {gpu['vram_free_gb']:.1f} GB), {gpu['temp_c']}°C"
+    if gpu and gpu["vram_used_mib"] is not None and gpu["vram_total_mib"] is not None:
+        temp_s = f", {gpu['temp_c']}°C" if gpu["temp_c"] is not None else ""
+        msg = f"{gpu['vram_used_mib']}/{gpu['vram_total_mib']} MiB (свободно {gpu['vram_free_gb']:.1f} GB){temp_s}"
         ok(f"GPU свободна: {msg}")
         notify.send("ryo — GPU освобождена", msg)
     else:
@@ -438,6 +575,7 @@ def cmd_restart(_cfg: dict[str, Any], args: list[str]) -> int:
 
 
 def cmd_update(cfg: dict[str, Any], _args: list[str]) -> int:
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     info("Обновляю Magnitude...")
     run_cmd([magnitude.mag_bin(), "update"], capture=False)
 
@@ -448,7 +586,7 @@ def cmd_update(cfg: dict[str, Any], _args: list[str]) -> int:
         if systemd.is_active(SVC_FREEHAND):
             systemd.restart(SVC_FREEHAND)
 
-    comfy_dir = Path(cfg["general"].get("comfyui_dir", "~/.local/share/comfyui")).expanduser()
+    comfy_dir = Path(str(general.get("comfyui_dir", "~/.local/share/comfyui"))).expanduser()
     if (comfy_dir / ".git").is_dir():
         info("Обновляю ComfyUI...")
         run_cmd(["git", "-C", str(comfy_dir), "pull", "--ff-only"], capture=False)
@@ -460,29 +598,35 @@ def cmd_update(cfg: dict[str, Any], _args: list[str]) -> int:
 
 
 def collect_status(cfg: dict[str, Any]) -> dict[str, Any]:
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     state = load_state()
     gpu = magnitude.query_nvidia()
-    mag_up = systemd.is_active(SVC_MAGNITUDE)
+    host, port, _ = magnitude_endpoint(cfg)
+    mag_svc = systemd.is_active(SVC_MAGNITUDE)
+    mag_up = mag_svc or magnitude.is_reachable(cfg)
     fh_up = systemd.is_active(SVC_FREEHAND)
     comfy_up = systemd.is_active(SVC_COMFYUI)
     ufile = freehand_url_file()
     fh_url = ufile.read_text(encoding="utf-8").strip() if ufile.is_file() else None
-    loaded = magnitude.loaded_model_name() if (mag_up and systemd.port_open("127.0.0.1", 10100)) else None
-    models = magnitude.api_models(cfg) if (mag_up and systemd.port_open("127.0.0.1", 10100)) else []
+    loaded = magnitude.loaded_model_name() if mag_up else None
+    models = magnitude.api_models(cfg) if mag_up else []
+    comfy_port = int(general.get("comfyui_port", 8188))
     return {
         "version": __version__,
-        "preset": state.get("active_preset", cfg["general"].get("default_preset")),
+        "preset": state.get("active_preset", general.get("default_preset", "agent")),
         "active_model": state.get("active_model"),
         "loaded_model": loaded,
         "available_models": models,
         "gpu": gpu,
+        "magnitude_endpoint": f"{host}:{port}",
         "services": {
             "magnitude": mag_up,
             "freehand": fh_up,
             "comfyui": comfy_up,
         },
         "freehand_url": fh_url,
-        "comfyui_url": f"http://127.0.0.1:{cfg['general'].get('comfyui_port', 8188)}" if comfy_up else None,
+        "comfyui_url": f"http://127.0.0.1:{comfy_port}" if comfy_up else None,
+        "comfyui_port": comfy_port,
     }
 
 
@@ -495,8 +639,7 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
 
     if "--waybar" in args:
         gpu = data["gpu"]
-        vram_txt = f"{gpu['vram_used_mib'] / 1024:.1f}G" if gpu else "?"
-        temp_txt = f"{gpu['temp_c']}°C" if gpu else "?"
+        vram_txt, temp_txt = _format_gpu_short(gpu)
         if data["services"]["comfyui"]:
             text = f"󰏘 ComfyUI · {vram_txt}"
             css = "comfy"
@@ -520,9 +663,11 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
             f"Пресет: {data['preset']}",
         ]
         if gpu:
-            tooltip_lines.append(
-                f"GPU: {gpu['name']} ({gpu['vram_used_mib']}/{gpu['vram_total_mib']} MiB, свободно {gpu['vram_free_gb']:.1f}G, {temp_txt})"
-            )
+            if gpu.get("vram_used_mib") is not None and gpu.get("vram_total_mib") is not None:
+                vram_detail = f"{gpu['vram_used_mib']}/{gpu['vram_total_mib']} MiB, свободно {gpu['vram_free_gb']:.1f}G"
+            else:
+                vram_detail = "VRAM N/A"
+            tooltip_lines.append(f"GPU: {gpu['name']} ({vram_detail}, {temp_txt})")
         tooltip_lines.append("ЛКМ: FreeHand · ПКМ: ryo off · СКМ: меню")
         print(json.dumps({"text": text, "tooltip": "\n".join(tooltip_lines), "class": css}, ensure_ascii=False))
         return 0
@@ -530,20 +675,23 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
     gpu = data["gpu"]
     print(f"\n{C_BOLD}══ ryo v{__version__} status (Ryoku Linux) ══{C_RESET}")
     if gpu:
-        power = f", {gpu['power_w']}W" if gpu.get("power_w") else ""
-        print(
-            f"  GPU        : {C_BOLD}{gpu['name']}{C_RESET} — "
+        vram_part = (
             f"{gpu['vram_used_mib']}/{gpu['vram_total_mib']} MiB "
-            f"(свободно {C_GREEN}{gpu['vram_free_gb']:.1f} GB{C_RESET}), "
-            f"{gpu['temp_c']}°C, load {gpu['util_pct']}%{power}"
+            f"(свободно {C_GREEN}{gpu['vram_free_gb']:.1f} GB{C_RESET})"
+            if gpu.get("vram_used_mib") is not None and gpu.get("vram_total_mib") is not None
+            else "VRAM N/A"
         )
+        temp_part = f", {gpu['temp_c']}°C" if gpu.get("temp_c") is not None else ""
+        util_part = f", load {gpu['util_pct']}%" if gpu.get("util_pct") is not None else ""
+        power_part = f", {gpu['power_w']}W" if gpu.get("power_w") is not None else ""
+        print(f"  GPU        : {C_BOLD}{gpu['name']}{C_RESET} — {vram_part}{temp_part}{util_part}{power_part}")
     print(f"  Пресет     : {C_BOLD}{data['preset']}{C_RESET}")
     mag_s = C_GREEN + "active" + C_RESET if data["services"]["magnitude"] else C_RED + "stopped" + C_RESET
     fh_s = C_GREEN + "active" + C_RESET if data["services"]["freehand"] else C_RED + "stopped" + C_RESET
     cf_s = C_GREEN + "active" + C_RESET if data["services"]["comfyui"] else C_DIM + "stopped" + C_RESET
-    print(f"  Magnitude  : {mag_s}  (127.0.0.1:10100)")
+    print(f"  Magnitude  : {mag_s}  ({data['magnitude_endpoint']})")
     print(f"  FreeHand   : {fh_s}  ({data['freehand_url'] or '—'})")
-    print(f"  ComfyUI    : {cf_s}  (127.0.0.1:{cfg['general'].get('comfyui_port', 8188)})")
+    print(f"  ComfyUI    : {cf_s}  (127.0.0.1:{data['comfyui_port']})")
 
     if data["loaded_model"]:
         print(f"  В VRAM     : {C_GREEN}{C_BOLD}{data['loaded_model']}{C_RESET}")
@@ -560,12 +708,58 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
 
 
 def cmd_audit(_cfg: dict[str, Any], args: list[str]) -> int:
-    blocked_only = "--blocked" in args
+    blocked_only = False
     limit = 30
-    for idx, a in enumerate(args):
-        if a in ("-n", "--limit") and idx + 1 < len(args) and args[idx + 1].isdigit():
-            limit = int(args[idx + 1])
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--blocked":
+            blocked_only = True
+            i += 1
+        elif a in ("-n", "--limit"):
+            if i + 1 >= len(args):
+                err(f"Флаг {a} требует положительное целое число.")
+                return 1
+            raw_n = args[i + 1]
+            try:
+                limit = int(raw_n)
+            except ValueError:
+                err(f"Некорректное значение {a}: {raw_n!r} (ожидается целое число >= 1).")
+                return 1
+            if limit <= 0:
+                err(f"Значение {a} должно быть >= 1 (получено {limit}).")
+                return 1
+            i += 2
+        elif a.startswith(("-n=", "--limit=")):
+            raw_n = a.split("=", 1)[1]
+            try:
+                limit = int(raw_n)
+            except ValueError:
+                err(f"Некорректное значение: {a!r} (ожидается целое число >= 1).")
+                return 1
+            if limit <= 0:
+                err(f"Значение лимита должно быть >= 1 (получено {limit}).")
+                return 1
+            i += 1
+        else:
+            err(f"Неизвестный аргумент для `ryo audit`: {a}")
+            return 1
     return audit.print_audit(limit=limit, blocked_only=blocked_only)
+
+
+def _validate_extra_rules_file(path: Path) -> list[str]:
+    bad: list[str] = []
+    if not path.is_file():
+        return bad
+    for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        try:
+            re.compile(s)
+        except re.error as exc:
+            bad.append(f"строка {lineno}: `{s}` — {exc}")
+    return bad
 
 
 def cmd_guard(_cfg: dict[str, Any], args: list[str]) -> int:
@@ -583,8 +777,16 @@ def cmd_guard(_cfg: dict[str, Any], args: list[str]) -> int:
         extra.parent.mkdir(parents=True, exist_ok=True)
         if not extra.exists():
             extra.write_text("# Дополнительные regex-правила блокировки (по одному на строку)\n", encoding="utf-8")
-        return subprocess.call([editor, str(extra)])
-    print('Использование:\n  ryo guard test "<команда>"\n  ryo guard edit   # добавить свои regex-правила')
+        rc = subprocess.call([editor, str(extra)])
+        bad = _validate_extra_rules_file(extra)
+        if bad:
+            warn("Найдены некорректные regex-правила (будут проигнорированы guard'ом):")
+            for item in bad:
+                warn(f"  {item}")
+            return 1
+        ok("Все пользовательские правила валидны.")
+        return rc
+    print('Использование:\n  ryo guard test "<команда>"\n  ryo guard edit   # добавить и проверить свои regex-правила')
     return 0
 
 
@@ -595,6 +797,9 @@ def cmd_logs(_cfg: dict[str, Any], args: list[str]) -> int:
         if not path.is_file():
             info("Журнал аудита пока пуст.")
             return 0
+        if not shutil.which("tail"):
+            err("`tail` не найден в PATH.")
+            return 1
         return subprocess.call(["tail", "-n", "40", "-f", str(path)])
     mapping = {
         "magnitude": SVC_MAGNITUDE,
@@ -608,20 +813,35 @@ def cmd_logs(_cfg: dict[str, Any], args: list[str]) -> int:
     if not unit:
         err(f"Неизвестный сервис '{target}'. Используй: magnitude | freehand | comfy | audit")
         return 1
+    if not shutil.which("journalctl"):
+        err("`journalctl` не найден в PATH.")
+        return 1
     return subprocess.call(["journalctl", "--user", "-u", unit, "-n", "60", "-f"])
 
 
-def cmd_doctor(cfg: dict[str, Any], args: list[str]) -> int:
+def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> int:
     checks: list[dict[str, Any]] = []
 
     def add(name: str, passed: bool | None, detail: str) -> None:
         checks.append({"check": name, "ok": passed, "detail": detail})
 
+    add("presets_file", cfg_error is None, str(presets_file()) if cfg_error is None else cfg_error)
+
     gpu = magnitude.query_nvidia()
     if gpu:
-        add("nvidia", True, f"{gpu['name']} ({gpu['vram_total_mib']} MiB)")
+        vram_txt = f"{gpu['vram_total_mib']} MiB" if gpu.get("vram_total_mib") is not None else "VRAM N/A"
+        add("nvidia", True, f"{gpu['name']} ({vram_txt})")
     else:
         add("nvidia", False, "nvidia-smi не отвечает (нужен nvidia-open-dkms + nvidia-utils)")
+
+    res_info = system_resources(Path.home() / ".magnitude")
+    disk_gb = res_info["disk_free_gb"]
+    if disk_gb is not None:
+        add("disk_free", True if disk_gb >= 38.0 else None, f"{disk_gb} GB свободно (для Qwen4 AD-IQ3_S нужно >= 38 GB)")
+    ram_tot = res_info["ram_total_gb"]
+    ram_av = res_info["ram_avail_gb"]
+    if ram_tot is not None:
+        add("system_ram", True if ram_tot >= 30.0 else None, f"всего {ram_tot} GB, доступно {ram_av} GB")
 
     m_bin = find_bin("magnitude")
     add("magnitude_cli", bool(m_bin), m_bin or "не найден")
@@ -629,23 +849,55 @@ def cmd_doctor(cfg: dict[str, Any], args: list[str]) -> int:
     f_bin = find_bin("freehand")
     add("freehand_cli", bool(f_bin), f_bin or "не найден")
 
-    sudo_ok = run_cmd(["sudo", "-n", "true"]).returncode == 0
-    add("sudo_nopasswd", sudo_ok, "активен" if sudo_ok else "не настроен (/etc/sudoers.d/90-ryo)")
+    linger = systemd.linger_enabled(getpass.getuser())
+    if linger is not None:
+        add("systemd_linger", True if linger else None, "включён" if linger else "выключен (`loginctl enable-linger`)")
 
-    g_ok = guard.check_command("bash -c 'sudo rm -rf /'") is not None and guard.check_command("pacman -Qs nvidia") is None
+    sudoers_file = Path("/etc/sudoers.d/90-ryo")
+    if sudoers_file.is_file():
+        add("sudo_policy", True, f"настроен ({sudoers_file})")
+    else:
+        sudo_ok = run_cmd(["sudo", "-n", "true"]).returncode == 0
+        add("sudo_policy", True if sudo_ok else None, "NOPASSWD активен" if sudo_ok else "90-ryo не найден")
+
+    g_ok = (
+        guard.check_command("bash -c 'sudo rm -rf /'") is not None
+        and guard.check_command("/usr/sbin/mkfs.ext4 /dev/nvme0n1p2") is not None
+        and guard.check_command("echo x >> /etc/sudoers") is not None
+        and guard.check_command("git commit -m 'fix mkfs detection'") is None
+        and guard.check_command("pacman -Qs nvidia") is None
+    )
     add("pre_bash_guard", g_ok, "самопроверка пройдена" if g_ok else "ошибка самопроверки!")
 
     fh_path = freehand_config_file()
     if fh_path.is_file():
-        fh = freehand.read_config()
-        wired = fh.get("provider") == "openai-chat" and "10100" in str(fh.get("api_base", ""))
-        add("freehand_config", wired, f"model={fh.get('model')}, ctx={fh.get('context_window')}" if wired else "не указывает на Magnitude")
+        try:
+            fh = freehand.read_config()
+            _, _, expected_base = magnitude_endpoint(cfg)
+            wired = fh.get("provider") == "openai-chat" and str(fh.get("api_base", "")).rstrip("/") == expected_base
+            add(
+                "freehand_config",
+                wired,
+                f"model={fh.get('model')}, ctx={fh.get('context_window')}" if wired else f"api_base != {expected_base}",
+            )
+        except freehand.FreeHandConfigError as exc:
+            add("freehand_config", False, str(exc))
     else:
         add("freehand_config", None, f"{fh_path} ещё не создан")
 
-    comfy_dir = Path(cfg["general"].get("comfyui_dir", "~/.local/share/comfyui")).expanduser()
-    c_ok = (comfy_dir / "main.py").is_file() and (comfy_dir / ".venv" / "bin" / "python").is_file()
-    add("comfyui", True if c_ok else None, str(comfy_dir) if c_ok else f"не установлен в {comfy_dir}")
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
+    comfy_dir = Path(str(general.get("comfyui_dir", "~/.local/share/comfyui"))).expanduser()
+    comfy_py = comfy_dir / ".venv" / "bin" / "python"
+    if (comfy_dir / "main.py").is_file() and comfy_py.is_file():
+        probe = run_cmd(
+            [str(comfy_py), "-c", "import torch; print(torch.version.cuda or 'cpu', torch.cuda.is_available())"],
+            timeout=10,
+        )
+        detail = probe.stdout.strip() if probe.returncode == 0 else "torch не импортируется"
+        cuda_ok = probe.returncode == 0 and "True" in detail
+        add("comfyui", True if cuda_ok else None, f"{comfy_dir} (torch: {detail})")
+    else:
+        add("comfyui", None, f"не установлен в {comfy_dir}")
 
     if "--json" in args:
         print(json.dumps({"version": __version__, "checks": checks}, indent=2, ensure_ascii=False))
@@ -671,7 +923,7 @@ def print_help() -> None:
 {C_BOLD}Основные команды:{C_RESET}
   ryo                          Открыть FreeHand Web (поднимет модель, если спит)
   ryo menu [--dmenu]           Быстрое меню управления (fzf или wofi/rofi/fuzzel)
-  ryo start [модель]           Загрузить модель (без аргумента — выбор)
+  ryo start [модель]           Загрузить модель (с контекстом пресета)
   ryo stop                     Выгрузить модель из VRAM
   ryo model [модель]           Переключить активную модель
   ryo pull <hf-repo[:quant]>   Скачать GGUF-модель с Hugging Face в Magnitude
@@ -679,14 +931,14 @@ def print_help() -> None:
   ryo set <param> <value>      Настройка на лету (vram | ctx | temp | effort | idle)
   ryo comfy [stop]             Запустить/остановить ComfyUI (с авто-выгрузкой LLM)
   ryo off                      Выгрузить всё (LLM + ComfyUI) — 100% свободная GPU
-  ryo status [--json|--waybar] Статус GPU, сервисов и моделей (есть вывод для Waybar)
-  ryo bench [модель]           Замер скорости (TTFT + tok/s) на твоей RTX 5070
+  ryo status [--json|--waybar] Статус GPU, сервисов и моделей (вывод для Waybar)
+  ryo bench [модель]           Замер скорости (TTFT + tok/s) на RTX 5070
   ryo audit [--blocked] [-n N] История команд агента и срабатываний guard
-  ryo guard test "<cmd>"       Проверить команду фильтром безопасности без запуска
+  ryo guard [test "<cmd>"|edit] Проверка/редактирование фильтра безопасности
   ryo logs [magnitude|freehand|comfy|audit]
   ryo restart [all|mag|fh]     Перезапустить фоновые сервисы
   ryo update                   Обновить Magnitude, FreeHand и ComfyUI
-  ryo doctor [--json]          Полная диагностика стека
+  ryo doctor [--json]          Полная диагностика стека (работает даже без presets.toml)
 """
     )
 
@@ -699,6 +951,20 @@ def main(argv: list[str] | None = None) -> int:
     if args and args[0] in ("-h", "--help", "help"):
         print_help()
         return 0
+
+    # `doctor` and `status` and `guard` work even when presets.toml is missing or broken
+    if args and args[0] == "doctor":
+        cfg, cfg_error = load_config_safe()
+        return cmd_doctor(cfg, cfg_error, args[1:])
+    if args and args[0] in ("status", "st"):
+        cfg, _ = load_config_safe()
+        return cmd_status(cfg, args[1:])
+    if args and args[0] == "guard":
+        cfg, _ = load_config_safe()
+        return cmd_guard(cfg, args[1:])
+    if args and args[0] == "audit":
+        cfg, _ = load_config_safe()
+        return cmd_audit(cfg, args[1:])
 
     cfg = load_config()
     if not args or args[0] in ("web", "--tab", "--no-open"):
@@ -720,13 +986,8 @@ def main(argv: list[str] | None = None) -> int:
         "game": cmd_off,
         "restart": cmd_restart,
         "update": cmd_update,
-        "status": cmd_status,
-        "st": cmd_status,
         "bench": lambda c, r: bench.run_benchmark(c, r[0] if r else None),
-        "audit": cmd_audit,
-        "guard": cmd_guard,
         "logs": cmd_logs,
-        "doctor": cmd_doctor,
     }
     handler = dispatch.get(cmd)
     if not handler:

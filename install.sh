@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ryo v1.0.0 installer for Ryoku Linux (Arch-based, RTX 5070 12 GB + 32 GB DDR5)
+# ryo v1.1.0 installer for Ryoku Linux (Arch-based, RTX 5070 12 GB + 32 GB DDR5)
 # Стек: Magnitude + Microsoft FreeHand Web (с pre_bash guard) + ComfyUI
 #
 # Использование:
 #   ./install.sh                  # полная установка (стек + Qwen4 + ComfyUI)
 #   ./install.sh --skip-model     # без скачивания 31 GB модели (скачаешь позже через `ryo pull`)
 #   ./install.sh --skip-comfy     # без установки ComfyUI
-#   ./install.sh --skip-sudoers   # не трогать /etc/sudoers.d/90-ryo
+#   ./install.sh --skip-sudoers   # не создавать /etc/sudoers.d/90-ryo
+#   ./install.sh --full-sudo      # выдать NOPASSWD: ALL вместо точечного списка (на свой риск)
 # =============================================================================
 set -euo pipefail
 
@@ -16,6 +17,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKIP_MODEL=0
 SKIP_COMFY=0
 SKIP_SUDOERS=0
+FULL_SUDO=0
 MODEL_REF="AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S"
 
 for arg in "$@"; do
@@ -23,8 +25,9 @@ for arg in "$@"; do
     --skip-model)   SKIP_MODEL=1 ;;
     --skip-comfy)   SKIP_COMFY=1 ;;
     --skip-sudoers) SKIP_SUDOERS=1 ;;
+    --full-sudo)    FULL_SUDO=1 ;;
     -h|--help)
-      sed -n '2,12p' "$0"
+      sed -n '2,13p' "$0"
       exit 0
       ;;
     *)
@@ -126,40 +129,35 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# 5. Установка модульного пакета ryo, лаунчеров, пресетов и промптов
+# 5. Единая установка пакета ryo (pyproject.toml entrypoints через uv tool)
 # -----------------------------------------------------------------------------
-step "5/10 Установка пакета ryo (CLI, wrapper, guard, audit, presets)"
+step "5/10 Установка пакета ryo (ryo, ryo-freehand-wrapper, ryo-guard, ryo-audit)"
 APP_DIR="$HOME/.local/share/ryo"
 mkdir -p "$APP_DIR" "$HOME/.local/bin" "$HOME/.config/ryo/prompts" "$HOME/.local/state/ryo" "$HOME/.freehand"
 chmod 700 "$HOME/.local/state/ryo" "$HOME/.freehand"
 
 rm -rf "$APP_DIR/src"
 cp -R "$SCRIPT_DIR/src" "$APP_DIR/src"
+install -m 644 "$SCRIPT_DIR/pyproject.toml" "$APP_DIR/pyproject.toml"
+install -m 644 "$SCRIPT_DIR/README.md"      "$APP_DIR/README.md"
 
-write_launcher() {
-  local name="$1"
-  local mod="$2"
-  cat > "$HOME/.local/bin/$name" <<EOF
-#!/usr/bin/env bash
-exec env PYTHONPATH="$APP_DIR/src\${PYTHONPATH:+:\$PYTHONPATH}" python3 -m $mod "\$@"
-EOF
-  chmod 755 "$HOME/.local/bin/$name"
-}
-
-write_launcher "ryo"                  "ryo.cli"
-write_launcher "ryo-freehand-wrapper" "ryo.wrapper"
-write_launcher "ryo-guard"            "ryo.guard"
-write_launcher "ryo-audit"            "ryo.audit"
+# Единственный механизм установки entrypoints из pyproject.toml
+uv tool install --force --python python3 "$APP_DIR"
 
 if [[ ! -f "$HOME/.config/ryo/presets.toml" ]]; then
   install -m 644 "$SCRIPT_DIR/config/presets.toml" "$HOME/.config/ryo/presets.toml"
 else
-  warn "~/.config/ryo/presets.toml уже существует — оставлен без изменений (новый шаблон: $SCRIPT_DIR/config/presets.toml)"
+  warn "~/.config/ryo/presets.toml уже существует — оставлен без изменений (шаблон: $SCRIPT_DIR/config/presets.toml)"
 fi
 
-install -m 644 "$SCRIPT_DIR/config/prompts/agent.md" "$HOME/.config/ryo/prompts/agent.md"
-install -m 644 "$SCRIPT_DIR/config/prompts/chat.md"  "$HOME/.config/ryo/prompts/chat.md"
-ok "Модули установлены в $APP_DIR и ~/.local/bin/{ryo,ryo-freehand-wrapper,ryo-guard,ryo-audit}"
+for pfile in agent.md chat.md; do
+  if [[ ! -f "$HOME/.config/ryo/prompts/$pfile" ]]; then
+    install -m 644 "$SCRIPT_DIR/config/prompts/$pfile" "$HOME/.config/ryo/prompts/$pfile"
+  else
+    warn "~/.config/ryo/prompts/$pfile уже существует — оставлен без изменений (шаблон: $SCRIPT_DIR/config/prompts/$pfile)"
+  fi
+done
+ok "Пакет ryo установлен через uv tool (entrypoints в ~/.local/bin)"
 
 # -----------------------------------------------------------------------------
 # 6. Автодополнение (bash/zsh/fish), PATH и .desktop ярлыки
@@ -179,15 +177,22 @@ fish_add_path -m $HOME/.local/bin $HOME/.magnitude/bin
 FISH
 fi
 
-add_path_line='export PATH="$HOME/.local/bin:$HOME/.magnitude/bin:$PATH"'
-for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-  if [[ -f "$rc" ]] && ! grep -q '\.local/bin' "$rc"; then
-    printf '\n# added by ryo installer\n%s\n' "$add_path_line" >> "$rc"
+append_rc_block() {
+  local rc="$1"
+  local extra="${2:-}"
+  [[ -f "$rc" ]] || return 0
+  if ! grep -q '# >>> ryo >>>' "$rc"; then
+    {
+      printf '\n# >>> ryo >>>\n'
+      printf 'export PATH="$HOME/.local/bin:$HOME/.magnitude/bin:$PATH"\n'
+      [[ -n "$extra" ]] && printf '%s\n' "$extra"
+      printf '# <<< ryo <<<\n'
+    } >> "$rc"
   fi
-done
-if [[ -f "$HOME/.zshrc" ]] && ! grep -q 'share/zsh/site-functions' "$HOME/.zshrc"; then
-  printf '\n# ryo zsh completion\nfpath=("$HOME/.local/share/zsh/site-functions" $fpath)\n' >> "$HOME/.zshrc"
-fi
+}
+
+append_rc_block "$HOME/.bashrc"
+append_rc_block "$HOME/.zshrc" 'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)'
 
 install -m 644 "$SCRIPT_DIR/desktop/ryo-freehand.desktop" "$HOME/.local/share/applications/ryo-freehand.desktop"
 install -m 644 "$SCRIPT_DIR/desktop/ryo-comfyui.desktop"  "$HOME/.local/share/applications/ryo-comfyui.desktop"
@@ -195,14 +200,37 @@ command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$
 ok "Автодополнение и .desktop ярлыки установлены"
 
 # -----------------------------------------------------------------------------
-# 7. Настройка sudo NOPASSWD (с валидацией через visudo)
+# 7. Настройка sudoers (точечный allowlist по умолчанию; --full-sudo опционально)
 # -----------------------------------------------------------------------------
-step "7/10 Настройка sudo NOPASSWD для $(whoami)"
+step "7/10 Настройка /etc/sudoers.d/90-ryo для $(whoami)"
 if (( SKIP_SUDOERS == 1 )); then
   warn "Пропущено (--skip-sudoers)"
 else
   SUDOERS_TMP="$(mktemp)"
-  printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$(whoami)" > "$SUDOERS_TMP"
+  ME="$(whoami)"
+  if (( FULL_SUDO == 1 )); then
+    warn "Включён --full-sudo: NOPASSWD: ALL (используй на свой риск)"
+    printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$ME" > "$SUDOERS_TMP"
+  else
+    # Точечный список системных утилит Arch/Ryoku — без пароля для штатного администрирования,
+    # без бессловесного root на rm/dd/mkfs/bash.
+    cat > "$SUDOERS_TMP" <<EOF
+Cmnd_Alias RYO_ADMIN = \\
+    /usr/bin/pacman, \\
+    /usr/bin/systemctl, \\
+    /usr/bin/journalctl, \\
+    /usr/bin/loginctl, \\
+    /usr/bin/dmesg, \\
+    /usr/bin/ip, \\
+    /usr/bin/nmcli, \\
+    /usr/bin/ufw, \\
+    /usr/bin/sysctl, \\
+    /usr/bin/modprobe, \\
+    /usr/bin/nvidia-smi, \\
+    /usr/bin/nvidia-settings
+$ME ALL=(root) NOPASSWD: RYO_ADMIN
+EOF
+  fi
   chmod 440 "$SUDOERS_TMP"
   if sudo visudo -cf "$SUDOERS_TMP" >/dev/null 2>&1; then
     sudo install -m 440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/90-ryo
@@ -232,12 +260,18 @@ else
     uv venv --python 3.12 "$COMFY_DIR/.venv"
   fi
 
+  # Единый вызов с --extra-index-url cu128, чтобы requirements.txt не перетёр CUDA 12.8 сборку PyTorch
   uv pip install --python "$COMFY_DIR/.venv/bin/python" \
-    --index-url https://download.pytorch.org/whl/cu128 \
-    torch torchvision torchaudio
+    --extra-index-url https://download.pytorch.org/whl/cu128 \
+    --index-strategy unsafe-best-match \
+    torch torchvision torchaudio -r "$COMFY_DIR/requirements.txt"
 
-  uv pip install --python "$COMFY_DIR/.venv/bin/python" \
-    -r "$COMFY_DIR/requirements.txt"
+  # Верификация поддержки CUDA и Blackwell sm_120
+  if "$COMFY_DIR/.venv/bin/python" -c "import torch; cap = torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None; print(f'torch={torch.__version__} cuda={torch.version.cuda} avail={torch.cuda.is_available()} cap={cap}'); assert torch.version.cuda and torch.version.cuda.startswith(('12.8','12.9','13.'))"; then
+    ok "PyTorch CUDA 12.8+ проверен в окружении ComfyUI"
+  else
+    warn "Проверь сборку PyTorch CUDA для RTX 5070 (sm_120) в $COMFY_DIR/.venv"
+  fi
 
   mkdir -p "$COMFY_DIR/custom_nodes"
   if [[ ! -d "$COMFY_DIR/custom_nodes/ComfyUI-Manager/.git" ]]; then
@@ -246,13 +280,15 @@ else
   fi
   if [[ -f "$COMFY_DIR/custom_nodes/ComfyUI-Manager/requirements.txt" ]]; then
     uv pip install --python "$COMFY_DIR/.venv/bin/python" \
+      --extra-index-url https://download.pytorch.org/whl/cu128 \
+      --index-strategy unsafe-best-match \
       -r "$COMFY_DIR/custom_nodes/ComfyUI-Manager/requirements.txt"
   fi
   ok "ComfyUI + ComfyUI-Manager готовы в $COMFY_DIR"
 fi
 
 # -----------------------------------------------------------------------------
-# 9. Установка systemd --user сервисов
+# 9. Установка systemd --user сервисов + lingering
 # -----------------------------------------------------------------------------
 step "9/10 Установка и запуск systemd --user сервисов"
 UNIT_DIR="$HOME/.config/systemd/user"
@@ -263,15 +299,25 @@ install -m 644 "$SCRIPT_DIR/systemd/ryo-freehand.service" "$UNIT_DIR/ryo-freehan
 install -m 644 "$SCRIPT_DIR/systemd/ryo-comfyui.service"  "$UNIT_DIR/ryo-comfyui.service"
 
 systemctl --user daemon-reload
+if command -v loginctl >/dev/null 2>&1; then
+  loginctl enable-linger "$(whoami)" 2>/dev/null || warn "Не удалось включить lingering (`sudo loginctl enable-linger $(whoami)` для автозапуска до входа)"
+fi
 systemctl --user enable --now magnitude.service
 
+MAG_READY=0
 for _ in $(seq 1 60); do
-  if python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 10100), 0.4); s.close()" 2>/dev/null; then
+  if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:10100/health', timeout=0.6)" 2>/dev/null \
+     || python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 10100), 0.4); s.close()" 2>/dev/null; then
+    MAG_READY=1
     break
   fi
   sleep 0.5
 done
-magnitude memory set --vram-reserve 2G || warn "Не удалось применить vram-reserve (выполни позже: ryo set vram 2G)"
+if (( MAG_READY == 0 )); then
+  warn "Magnitude не ответил за 30 секунд. Проверь логи: journalctl --user -u magnitude -n 40"
+else
+  magnitude memory set --vram-reserve 2G || warn "Не удалось применить vram-reserve (выполни позже: ryo set vram 2G)"
+fi
 
 ryo preset agent --no-load || true
 
@@ -281,7 +327,7 @@ systemctl --user disable ryo-comfyui.service >/dev/null 2>&1 || true
 ok "magnitude.service и ryo-freehand.service активны в фоне"
 
 # -----------------------------------------------------------------------------
-# 10. Скачивание Qwen4-35B-A3B-Uncensored (AD-IQ3_S, 31.1 GB)
+# 10. Проверка ресурсов и скачивание Qwen4-35B-A3B-Uncensored (AD-IQ3_S, 31.1 GB)
 # -----------------------------------------------------------------------------
 step "10/10 Модель Qwen4-35B-A3B-Uncensored (AD-IQ3_S, 31.1 GB)"
 if (( SKIP_MODEL == 1 )); then
@@ -289,13 +335,24 @@ if (( SKIP_MODEL == 1 )); then
   warn "  ryo pull $MODEL_REF"
   warn "  ryo preset agent"
 else
-  ryo pull "$MODEL_REF"
-  ryo preset agent
+  FREE_GB="$(python3 -c 'import shutil, pathlib; print(int(shutil.disk_usage(pathlib.Path.home()).free / (1024**3)))')"
+  if (( FREE_GB < 38 )); then
+    warn "На диске свободно только ${FREE_GB} GB (нужно >= 38 GB для Qwen4 AD-IQ3_S + кэша)."
+    read -r -p "Всё равно продолжить скачивание? [y/N]: " ans
+    if [[ "${ans,,}" != "y" ]]; then
+      warn "Пропущено. Освободи место и выполни: ryo pull $MODEL_REF && ryo preset agent"
+      SKIP_MODEL=1
+    fi
+  fi
+  if (( SKIP_MODEL == 0 )); then
+    ryo pull "$MODEL_REF"
+    ryo preset agent
+  fi
 fi
 
-printf "\n${BOLD}${GREEN}Установка ryo v1.0.0 завершена!${OFF}\n"
+printf "\n${BOLD}${GREEN}Установка ryo v1.1.0 завершена!${OFF}\n"
 printf "Открой новый терминал и попробуй:\n"
-printf "  ${BOLD}ryo doctor${OFF}   — диагностика всего стека\n"
+printf "  ${BOLD}ryo doctor${OFF}   — диагностика всего стека (GPU, RAM, диск, sudo, guard, ComfyUI)\n"
 printf "  ${BOLD}ryo status${OFF}   — статус GPU, VRAM и сервисов\n"
 printf "  ${BOLD}ryo${OFF}          — открыть FreeHand Web\n"
 printf "  ${BOLD}ryo menu${OFF}     — интерактивное меню управления\n"

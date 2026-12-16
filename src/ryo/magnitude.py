@@ -1,15 +1,26 @@
-"""Magnitude inference engine client and NVIDIA GPU telemetry."""
+"""Magnitude inference engine client and resilient NVIDIA GPU telemetry."""
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import urllib.error
 import urllib.request
 from typing import Any
 
 from ryo import systemd
-from ryo.config import SVC_MAGNITUDE, err, find_bin, info, magnitude_config_file, run_cmd
+from ryo.config import (
+    SVC_MAGNITUDE,
+    err,
+    find_bin,
+    info,
+    magnitude_config_file,
+    magnitude_endpoint,
+    run_cmd,
+)
+
+NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 
 def mag_bin() -> str:
@@ -21,16 +32,26 @@ def mag_bin() -> str:
 
 
 def ensure_running(cfg: dict[str, Any]) -> None:
-    if not systemd.is_active(SVC_MAGNITUDE):
-        info("Запускаю фоновый сервис Magnitude...")
-        systemd.start(SVC_MAGNITUDE)
-    if not systemd.wait_for_port("127.0.0.1", 10100, timeout_s=25.0):
-        err("Magnitude не ответил на порту 10100. Проверь: ryo logs magnitude")
+    host, port, base = magnitude_endpoint(cfg)
+    if host in ("127.0.0.1", "localhost") and not systemd.is_active(SVC_MAGNITUDE):
+        if systemd.available():
+            info("Запускаю фоновый сервис Magnitude...")
+            systemd.start(SVC_MAGNITUDE)
+    health_urls = [f"http://{host}:{port}/health", f"{base}/models"]
+    if not systemd.wait_for_http(health_urls, host, port, timeout_s=25.0):
+        err(f"Magnitude не ответил на {host}:{port}. Проверь: ryo logs magnitude")
         raise SystemExit(1)
 
 
+def is_reachable(cfg: dict[str, Any]) -> bool:
+    host, port, base = magnitude_endpoint(cfg)
+    return systemd.http_ready(f"http://{host}:{port}/health", timeout=0.6) or systemd.http_ready(
+        f"{base}/models", timeout=0.6
+    ) or systemd.port_open(host, port, timeout=0.4)
+
+
 def api_models(cfg: dict[str, Any]) -> list[str]:
-    base = cfg["general"]["magnitude_url"].rstrip("/")
+    _, _, base = magnitude_endpoint(cfg)
     try:
         with urllib.request.urlopen(f"{base}/models", timeout=3.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -41,7 +62,10 @@ def api_models(cfg: dict[str, Any]) -> list[str]:
 
 
 def cli_models() -> list[dict[str, Any]]:
-    res = run_cmd([mag_bin(), "models", "list", "--json"])
+    b = find_bin("magnitude")
+    if not b:
+        return []
+    res = run_cmd([b, "models", "list", "--json"])
     if res.returncode != 0 or not res.stdout.strip():
         return []
     try:
@@ -57,27 +81,45 @@ def cli_models() -> list[dict[str, Any]]:
     return []
 
 
+def _entry_is_loaded(entry: dict[str, Any]) -> bool:
+    if entry.get("loaded") is True or entry.get("active") is True:
+        return True
+    status = str(entry.get("status") or entry.get("state") or "").strip().lower()
+    return status in ("loaded", "running", "active", "ready")
+
+
 def is_model_loaded(model_id: str) -> bool:
-    for m in cli_models():
-        if not isinstance(m, dict):
+    models = cli_models()
+    if models:
+        for m in models:
+            if not isinstance(m, dict):
+                continue
+            mid = str(m.get("id") or m.get("modelId") or m.get("name") or "")
+            if mid == model_id:
+                return _entry_is_loaded(m)
+        return False
+
+    b = find_bin("magnitude")
+    if not b:
+        return False
+    st = run_cmd([b, "status"])
+    if st.returncode != 0:
+        return False
+    for line in st.stdout.splitlines():
+        if model_id not in line:
             continue
-        mid = str(m.get("id") or m.get("modelId") or m.get("name") or "")
-        if mid != model_id:
-            continue
-        status = str(m.get("status") or m.get("state") or "").lower()
-        if m.get("loaded") is True or m.get("active") is True or status in ("loaded", "running", "active", "ready"):
+        low = line.lower()
+        if any(neg in low for neg in ("unloaded", "no models loaded", "stopped", "idle")):
+            return False
+        if re.search(r"\b(?:loaded|running|active)\b", low):
             return True
-    st = run_cmd([mag_bin(), "status"])
-    return st.returncode == 0 and model_id in st.stdout and "loaded" in st.stdout.lower()
+    return False
 
 
 def loaded_model_name() -> str | None:
     """Return the currently loaded model ID if one is loaded in Magnitude, else None."""
     for m in cli_models():
-        if not isinstance(m, dict):
-            continue
-        status = str(m.get("status") or m.get("state") or "").lower()
-        if m.get("loaded") is True or m.get("active") is True or status in ("loaded", "running", "active", "ready"):
+        if isinstance(m, dict) and _entry_is_loaded(m):
             mid = m.get("id") or m.get("modelId") or m.get("name")
             if mid:
                 return str(mid)
@@ -105,9 +147,13 @@ def resolve_model_id(cfg: dict[str, Any], hint: str | None) -> str | None:
     return None
 
 
-def stop_model() -> None:
-    if systemd.is_active(SVC_MAGNITUDE) and systemd.port_open("127.0.0.1", 10100):
-        run_cmd([mag_bin(), "models", "stop"])
+def stop_model(cfg: dict[str, Any] | None = None) -> None:
+    b = find_bin("magnitude")
+    if not b:
+        return
+    reachable = is_reachable(cfg) if cfg else systemd.port_open("127.0.0.1", 10100)
+    if reachable:
+        run_cmd([b, "models", "stop"])
 
 
 def set_idle_timeout(minutes: int) -> None:
@@ -115,7 +161,7 @@ def set_idle_timeout(minutes: int) -> None:
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
-    except ValueError:
+    except (ValueError, OSError):
         data = {}
     if not isinstance(data, dict):
         data = {}
@@ -125,7 +171,15 @@ def set_idle_timeout(minutes: int) -> None:
     os.replace(tmp, cfg_path)
 
 
+def _parse_num(raw: str) -> float | None:
+    s = raw.strip()
+    if NUM_RE.match(s):
+        return float(s)
+    return None
+
+
 def query_nvidia() -> dict[str, Any] | None:
+    """Query GPU metrics safely; handles `[N/A]` / `[Not Supported]` without crashing."""
     if not shutil.which("nvidia-smi"):
         return None
     res = run_cmd(
@@ -137,17 +191,34 @@ def query_nvidia() -> dict[str, Any] | None:
     )
     if res.returncode != 0 or not res.stdout.strip():
         return None
-    parts = [p.strip() for p in res.stdout.strip().splitlines()[0].split(",")]
+    lines = [ln.strip() for ln in res.stdout.strip().splitlines() if ln.strip()]
+    if not lines:
+        return None
+    # Prefer a discrete NVIDIA RTX/GeForce/Quadro/Tesla line if multiple GPUs are listed
+    chosen = lines[0]
+    for ln in lines:
+        if any(tag in ln for tag in ("RTX", "GeForce", "Quadro", "Tesla", "A100", "H100")):
+            chosen = ln
+            break
+    parts = [p.strip() for p in chosen.split(",")]
     if len(parts) < 5:
         return None
-    used_mib = int(float(parts[1]))
-    total_mib = int(float(parts[2]))
+
+    used_f = _parse_num(parts[1])
+    total_f = _parse_num(parts[2])
+    temp_f = _parse_num(parts[3])
+    util_f = _parse_num(parts[4])
+    power_f = _parse_num(parts[5]) if len(parts) > 5 else None
+
+    vram_free_gb = (
+        round((total_f - used_f) / 1024.0, 2) if (used_f is not None and total_f is not None) else None
+    )
     return {
         "name": parts[0],
-        "vram_used_mib": used_mib,
-        "vram_total_mib": total_mib,
-        "vram_free_gb": round((total_mib - used_mib) / 1024.0, 2),
-        "temp_c": int(float(parts[3])),
-        "util_pct": int(float(parts[4])),
-        "power_w": parts[5] if len(parts) > 5 else None,
+        "vram_used_mib": int(used_f) if used_f is not None else None,
+        "vram_total_mib": int(total_f) if total_f is not None else None,
+        "vram_free_gb": vram_free_gb,
+        "temp_c": int(temp_f) if temp_f is not None else None,
+        "util_pct": int(util_f) if util_f is not None else None,
+        "power_w": round(power_f, 1) if power_f is not None else None,
     }

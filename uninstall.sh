@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # =============================================================================
 # Безопасное удаление ryo с Ryoku Linux
-# Удаляет сервисы, лаунчеры, автодополнения и ярлыки.
-# О удалении конфигов, ComfyUI, sudoers и скачанных моделей спрашивает отдельно.
+# 1) Вычищает хуки ryo из ~/.freehand/config.json и маркерный блок из AGENTS.md
+#    (чтобы FreeHand продолжал работать без ошибок!).
+# 2) Останавливает и удаляет systemd --user сервисы, пакет, автодополнения и ярлыки.
+# 3) Убирает PATH-блоки `# >>> ryo >>> ... # <<< ryo <<<` из ~/.bashrc / ~/.zshrc.
+# 4) О конфигах, ComfyUI и /etc/sudoers.d/90-ryo спрашивает отдельно.
 # =============================================================================
 set -euo pipefail
 
@@ -17,6 +20,61 @@ ask() {
   [[ "${ans,,}" == "y" ]]
 }
 
+echo "==> Очистка хуков ryo из ~/.freehand/config.json и блока ryo из AGENTS.md..."
+python3 - <<'PY'
+import json, os, re
+from pathlib import Path
+
+fh_dir = Path.home() / ".freehand"
+cfg_path = fh_dir / "config.json"
+if cfg_path.is_file():
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("hooks"), dict):
+        hooks = data["hooks"]
+        markers = ("ryo-guard", "ryo.guard", "ryo-audit", "ryo.audit")
+
+        def is_ryo(entry):
+            if isinstance(entry, str):
+                return any(m in entry for m in markers)
+            if isinstance(entry, dict) and isinstance(entry.get("command"), str):
+                return any(m in entry["command"] for m in markers)
+            return False
+
+        changed = False
+        for ev in ("pre_bash", "post_bash"):
+            val = hooks.get(ev)
+            if isinstance(val, list):
+                kept = [it for it in val if not is_ryo(it)]
+                if len(kept) != len(val):
+                    changed = True
+                    if kept:
+                        hooks[ev] = kept
+                    else:
+                        hooks.pop(ev, None)
+            elif val is not None and is_ryo(val):
+                hooks.pop(ev, None)
+                changed = True
+        if changed:
+            if not hooks:
+                data.pop("hooks", None)
+            tmp = cfg_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, cfg_path)
+
+agents_path = fh_dir / "AGENTS.md"
+if agents_path.is_file():
+    txt = agents_path.read_text(encoding="utf-8", errors="replace")
+    if "<!-- ryo:begin -->" in txt and "<!-- ryo:end -->" in txt:
+        cleaned = re.sub(r"\n*<!-- ryo:begin -->.*?<!-- ryo:end -->\n*", "\n", txt, flags=re.DOTALL).strip()
+        if cleaned:
+            agents_path.write_text(cleaned + "\n", encoding="utf-8")
+        else:
+            agents_path.unlink(missing_ok=True)
+PY
+
 echo "==> Остановка и удаление systemd --user сервисов..."
 for unit in ryo-freehand.service ryo-comfyui.service magnitude.service; do
   systemctl --user disable --now "$unit" 2>/dev/null || true
@@ -24,7 +82,10 @@ for unit in ryo-freehand.service ryo-comfyui.service magnitude.service; do
 done
 systemctl --user daemon-reload 2>/dev/null || true
 
-echo "==> Удаление лаунчеров, модулей, автодополнений и .desktop..."
+echo "==> Удаление пакета ryo, автодополнений, PATH-блоков и ярлыков..."
+if command -v uv >/dev/null 2>&1; then
+  uv tool uninstall ryo 2>/dev/null || true
+fi
 rm -f "$HOME/.local/bin/ryo" \
       "$HOME/.local/bin/ryo-freehand-wrapper" \
       "$HOME/.local/bin/ryo-guard" \
@@ -37,11 +98,25 @@ rm -f "$HOME/.local/bin/ryo" \
       "$HOME/.local/share/applications/ryo-comfyui.desktop"
 rm -rf "$HOME/.local/share/ryo"
 
-if [[ -f /etc/sudoers.d/90-ryo ]] && ask "Удалить /etc/sudoers.d/90-ryo (sudo NOPASSWD)?"; then
+# Аккуратно удалить только маркерные блоки `# >>> ryo >>> ... # <<< ryo <<<` из shell rc
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+for rc in (Path.home() / ".bashrc", Path.home() / ".zshrc"):
+    if not rc.is_file():
+        continue
+    txt = rc.read_text(encoding="utf-8", errors="replace")
+    new_txt = re.sub(r"\n*# >>> ryo >>>.*?# <<< ryo <<<\n*", "\n", txt, flags=re.DOTALL)
+    if new_txt != txt:
+        rc.write_text(new_txt, encoding="utf-8")
+PY
+
+if [[ -f /etc/sudoers.d/90-ryo ]] && ask "Удалить /etc/sudoers.d/90-ryo?"; then
   sudo rm -f /etc/sudoers.d/90-ryo
 fi
 
-if [[ -d "$HOME/.config/ryo" ]] && ask "Удалить конфиги и пресеты (~/.config/ryo) и журнал аудита (~/.local/state/ryo)?"; then
+if [[ -d "$HOME/.config/ryo" || -d "$HOME/.local/state/ryo" ]] && ask "Удалить конфиги (~/.config/ryo) и журнал аудита (~/.local/state/ryo)?"; then
   rm -rf "$HOME/.config/ryo" "$HOME/.local/state/ryo"
 fi
 
@@ -50,4 +125,4 @@ if [[ -d "$HOME/.local/share/comfyui" ]] && ask "Удалить ComfyUI (~/.loca
 fi
 
 echo ""
-echo "ryo удалён. Модели Magnitude (~/.magnitude) и сессии FreeHand (~/.freehand) не тронуты."
+echo "ryo удалён. FreeHand полностью работоспособен (хуки ryo вычищены). Модели Magnitude (~/.magnitude) не тронуты."

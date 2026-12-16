@@ -5,7 +5,7 @@ _ryo_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    cmds="menu start stop model pull preset set comfy off status bench audit guard logs restart update doctor help"
+    cmds="web menu start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds" -- "$cur") )
@@ -27,28 +27,34 @@ _ryo_completions() {
             COMPREPLY=( $(compgen -W "64k 128k 256k auto" -- "$cur") )
             ;;
         vram)
-            COMPREPLY=( $(compgen -W "1.5G 2G 3G 4G" -- "$cur") )
+            COMPREPLY=( $(compgen -W "1.5G 2G 3G 4G auto" -- "$cur") )
             ;;
         comfy|comfyui)
             COMPREPLY=( $(compgen -W "stop --no-open" -- "$cur") )
             ;;
         logs)
-            COMPREPLY=( $(compgen -W "magnitude freehand comfy audit" -- "$cur") )
+            COMPREPLY=( $(compgen -W "magnitude mag freehand fh comfy comfyui audit" -- "$cur") )
             ;;
         restart)
-            COMPREPLY=( $(compgen -W "all magnitude freehand" -- "$cur") )
+            COMPREPLY=( $(compgen -W "all magnitude mag freehand fh" -- "$cur") )
             ;;
         guard)
             COMPREPLY=( $(compgen -W "test edit" -- "$cur") )
             ;;
-        status)
+        status|st)
             COMPREPLY=( $(compgen -W "--json --waybar" -- "$cur") )
             ;;
+        doctor)
+            COMPREPLY=( $(compgen -W "--json" -- "$cur") )
+            ;;
         audit)
-            COMPREPLY=( $(compgen -W "--blocked -n" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--blocked -n --limit" -- "$cur") )
             ;;
         menu)
             COMPREPLY=( $(compgen -W "--dmenu" -- "$cur") )
+            ;;
+        web)
+            COMPREPLY=( $(compgen -W "--tab --no-open" -- "$cur") )
             ;;
     esac
 }

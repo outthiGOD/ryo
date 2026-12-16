@@ -1,12 +1,23 @@
 # `ryo` — Local AI Workstation Orchestrator for Ryoku Linux
 
-Полноценный модульный проект для управления локальным AI-стеком на **Ryoku Linux (Arch + Wayland / Hyprland / niri)** и **RTX 5070 12 GB + Ryzen 5 7600X + 32 GB DDR5**.
+Модульный оркестратор локального AI-стека на **Ryoku Linux (Arch + Wayland / Hyprland / niri)** и **RTX 5070 12 GB + Ryzen 5 7600X + 32 GB DDR5** (Python 3.11+ stdlib, без внешних зависимостей).
 
-Объединяет в один короткий CLI, фоновые `systemd --user` сервисы, Waybar-виджет и лаунчер:
-- **Magnitude** (`127.0.0.1:10100`) — стриминг MoE-моделей по **VRAM + DDR5 + NVMe**, жёсткий резерв **2 GB VRAM**, автовыгрузка через 20 мин простоя.
-- **Qwen4-35B-A3B-Uncensored (`AD-IQ3_S`, 31.1 GB, v6)** — 3B активных параметров, Vision + Thinking, **128K контекст**, целиком в 10 GB VRAM + 25 GB DDR5 без SSD.
-- **Microsoft FreeHand Web** (`127.0.0.1:8123`) — единственный интерфейс для обычного чата и системного агента с **Auto-Compaction**, **`sudo NOPASSWD`**, жёстким нативным хуком **`pre_bash` (`ryo-guard`)**, аудитом команд (`ryo-audit`) и уведомлениями (`notify-send`).
+Объединяет в один короткий CLI, `systemd --user` сервисы, Waybar-виджет и лаунчер:
+- **Magnitude** (`127.0.0.1:10100`, настраивается в `presets.toml`) — стриминг MoE-моделей по **VRAM + DDR5 + NVMe**, резерв **2 GB VRAM**, автовыгрузка через 20 мин простоя.
+- **Qwen4-35B-A3B-Uncensored (`AD-IQ3_S`, ~31.1 GB, v6)** — 3B активных параметров, Vision + Thinking, нативное окно модели **1M токенов** (по умолчанию пресеты задают **128K / 64K** с учётом 12 GB VRAM + 32 GB RAM; фактическое распределение памяти смотри через `magnitude memory show` и `ryo doctor`).
+- **Microsoft FreeHand Web** (`127.0.0.1:8123`) — единый интерфейс для чата и системного агента с **Auto-Compaction**, точечной политикой **`sudo`**, токен-фильтром **`pre_bash` (`ryo-guard`)**, журналом аудита **`ryo-audit` (`0600`)** и уведомлениями (`notify-send`).
 - **ComfyUI + ComfyUI-Manager** (`127.0.0.1:8188`) — изолированное `uv`-окружение (Python 3.12 + PyTorch CUDA 12.8 под Blackwell `sm_120`) с **автоматическим арбитражем 12 GB VRAM**.
+
+---
+
+## Модель угроз и границы безопасности
+
+`ryo` использует **трёхуровневую защиту**, но честно обозначает её границы:
+1. **Ограничение привилегий (`sudoers`):** по умолчанию `install.sh` создаёт `/etc/sudoers.d/90-ryo` с точечным списком административных утилит (`pacman`, `systemctl`, `journalctl`, `loginctl`, `dmesg`, `ip`, `nmcli`, `ufw`, `sysctl`, `modprobe`, `nvidia-smi`, `nvidia-settings`) — **без `NOPASSWD: ALL`** (опция `--full-sudo` доступна только явным флагом на свой риск).
+2. **Очистка секретов окружения:** `sync_preset` включает `shell_environment_policy: {"ignore_default_excludes": false}` в FreeHand, убирая переменные `*KEY*`, `*SECRET*`, `*TOKEN*` из shell-процессов агента.
+3. **Токен-анализатор `pre_bash` (`ryo-guard`):** разбирает цепочки, пайпы, редиректы (`>` / `>>`), обёртки (`sudo`, `env`, абсолютные пути `/usr/sbin/mkfs.*`), нормализует пути (`..`, `cd`, `mv -t`), блокирует запись в любые устройства `/dev/*` (кроме белого списка псевдоустройств), критичные файлы `/etc/*`, удаление защищённых деревьев, `curl|python` / `bash <(...)`, `base64 -d | sh`, `poweroff`/`history -c` и чрезмерную вложенность shell (fail-closed при глубине > 3).
+
+> **Важно:** `pre_bash` — это страховка от случайных разрушительных действий и типовых обходов, а **не** песочница ядра. Для работы с недоверенным кодом используй контейнер или VM (см. `docs/container.md` в репозитории FreeHand).
 
 ---
 
@@ -16,39 +27,9 @@
 ryo (CLI / menu / Waybar / Hyprland keybinds)
  ├── systemd --user: magnitude.service       (127.0.0.1:10100 · автозапуск · 2G VRAM reserve)
  ├── systemd --user: ryo-freehand.service    (127.0.0.1:8123  · автозапуск · SIGINT graceful wrapper)
- │     ├── pre_bash  ──► ryo-guard           (блокировка критичных команд + notify-send + audit)
- │     └── post_bash ──► ryo-audit           (журнал ~/.local/state/ryo/audit.jsonl)
+ │     ├── pre_bash  ──► ryo-guard           (токен-фильтр + notify-send + audit 0600)
+ │     └── post_bash ──► ryo-audit           (журнал ~/.local/state/ryo/audit.jsonl, 0600)
  └── systemd --user: ryo-comfyui.service     (127.0.0.1:8188  · по команде `ryo comfy`, выгружает LLM)
-```
-
----
-
-## Структура проекта
-
-```text
-ryo-setup/
-├── pyproject.toml         # пакет `ryo` v1.0.0 (zero runtime dependencies, Python 3.11+ stdlib)
-├── Makefile               # make test / lint / install / uninstall
-├── install.sh             # единый установщик под Ryoku / Arch Linux
-├── uninstall.sh           # безопасное удаление с подтверждениями
-├── src/ryo/
-│   ├── cli.py             # CLI, интерактивное меню (`fzf`/`wofi`), `--waybar`, `--json`
-│   ├── config.py          # пресеты TOML, state, парсер контекста
-│   ├── magnitude.py       # клиент Magnitude API/CLI + телеметрия nvidia-smi
-│   ├── freehand.py        # locked-синхронизация config.json, connections, Qwen4 effort, AGENTS.md
-│   ├── guard.py           # нативный pre_bash фильтр безопасности (30+ правил + рекурсия bash -c)
-│   ├── audit.py           # post_bash аудит и просмотр истории (`ryo audit`)
-│   ├── bench.py           # локальный бенчмарк TTFT + tok/s (`ryo bench`)
-│   ├── notify.py          # Wayland/libnotify уведомления (`notify-send`)
-│   ├── systemd.py         # управление systemd --user и проверка портов
-│   └── wrapper.py         # systemd-обёртка FreeHand Web (токен 0600 + SIGTERM → SIGINT)
-├── config/
-│   ├── presets.toml       # пресеты agent / deep / chat / fast под Qwen4
-│   └── prompts/           # системные профили agent.md и chat.md
-├── systemd/               # юниты magnitude, ryo-freehand, ryo-comfyui
-├── completions/           # автодополнение для Bash, Zsh и Fish
-├── desktop/               # .desktop ярлыки + сниппеты для Hyprland и Waybar
-└── tests/                 # юнит-тесты (unittest / pytest)
 ```
 
 ---
@@ -56,17 +37,23 @@ ryo-setup/
 ## Установка на Ryoku Linux
 
 ```bash
-cd ryo-setup
-chmod +x install.sh uninstall.sh
+git clone https://github.com/outthiGOD/ryo.git
+cd ryo
 ./install.sh
 ```
 
 Опциональные флаги:
-- `./install.sh --skip-model` — установить стек без скачивания 31 GB модели (скачаешь позже через `ryo pull`).
+- `./install.sh --skip-model` — установить стек без скачивания 31.1 GB модели (скачаешь позже через `ryo pull`).
 - `./install.sh --skip-comfy` — пропустить установку ComfyUI.
 - `./install.sh --skip-sudoers` — не создавать `/etc/sudoers.d/90-ryo`.
+- `./install.sh --full-sudo` — выдать `NOPASSWD: ALL` вместо точечного allowlist.
 
-Проверка тестов и синтаксиса локально:
+Удаление (вычищает хуки из `~/.freehand/config.json`, чтобы FreeHand остался полностью рабочим):
+```bash
+./uninstall.sh
+```
+
+Локальная проверка и тесты:
 ```bash
 make lint && make test
 ```
@@ -79,27 +66,29 @@ make lint && make test
 | :--- | :--- |
 | `ryo` | Открыть **FreeHand Web** (поднимет модель, остановит ComfyUI если был запущен) |
 | `ryo menu [--dmenu]` | Быстрое меню управления (`fzf` в терминале или `wofi`/`fuzzel`/`rofi` по хоткею) |
-| `ryo start [id]` / `ryo model` | Загрузить или переключить модель (выбор через `fzf`) |
+| `ryo start [id]` / `ryo model` | Загрузить модель с контекстом пресета (выбор через `fzf`) |
 | `ryo stop` | Выгрузить LLM из видеопамяти (сервисы остаются в фоне) |
-| `ryo pull <hf-repo[:quant]>` | Скачать GGUF-модель с Hugging Face в Magnitude |
-| `ryo preset [имя\|list\|edit]` | Список пресетов, переключение (`agent`, `deep`, `chat`, `fast`) или редактирование |
-| `ryo set <param> <val>` | Быстро сменить `vram` (`2G`), `ctx` (`128k`), `temp`, `effort` (`off/low/high/xhigh`), `idle` |
+| `ryo pull <hf-repo[:quant]>` | Скачать GGUF-модель с Hugging Face в Magnitude (с проверкой свободного места) |
+| `ryo preset [имя\|list\|edit]` | Список пресетов (с эффективным порогом compaction), переключение или редактирование |
+| `ryo set <param> <val>` | Быстро сменить `vram` (`2G`), `ctx` (`64k`/`128k`/`256k`/`auto`), `temp` (`0.0..2.0`), `effort` (`off`/`low`/`high`/`xhigh`), `idle` |
 | `ryo comfy [stop]` | **Авто-арбитраж VRAM:** выгрузить LLM → поднять ComfyUI (`127.0.0.1:8188`) |
-| `ryo off` | Выгрузить всё (LLM + ComfyUI) — 100% свободная RTX 5070 под игры |
-| `ryo status [--json\|--waybar]` | Состояние RTX 5070 (VRAM, °C, W), сервисов и моделей; JSON-вывод для **Waybar** |
-| `ryo bench [id]` | Замерить TTFT (первый токен) и decode-скорость (**tok/s**) на RTX 5070 |
-| `ryo audit [--blocked] [-n N]` | История всех команд агента и срабатываний `ryo-guard` |
-| `ryo guard [test "<cmd>"\|edit]` | Проверить команду фильтром без запуска или добавить свои regex-правила |
+| `ryo off` / `ryo game` | Выгрузить всё (LLM + ComfyUI) — 100% свободная RTX 5070 под игры |
+| `ryo status [--json\|--waybar]` | Состояние GPU (устойчиво к `[N/A]`), сервисов и моделей; JSON-вывод для **Waybar** |
+| `ryo bench [id]` | Замер TTFT и decode-скорости (**tok/s**) на RTX 5070 |
+| `ryo audit [--blocked] [-n N]` | История команд агента и срабатываний `ryo-guard` |
+| `ryo guard [test "<cmd>"\|edit]` | Проверить команду фильтром без запуска или добавить/провалидировать regex-правила |
 | `ryo logs [magnitude\|freehand\|comfy\|audit]` | Потоковый просмотр логов |
 | `ryo restart [all\|mag\|fh]` | Перезапуск фоновых сервисов с корректным закрытием сессий |
 | `ryo update` | Обновить Magnitude, FreeHand и ComfyUI (+ ComfyUI-Manager) |
-| `ryo doctor [--json]` | Полная диагностика драйвера, сервисов, `sudo NOPASSWD`, `guard` и ComfyUI |
+| `ryo doctor [--json]` | Полная диагностика (работает даже при отсутствии/поломке `presets.toml`) |
+
+> **Примечание:** смена пресета или параметров FreeHand (`temp`/`effort`/`ctx`) применяется к **новым** беседам в FreeHand Web; открытые беседы сохраняют свой снимок настроек. Личные инструкции пользователя в `~/.freehand/AGENTS.md`, сторонние хуки (`post_turn`, `on_session_start`), `compaction.model_overrides` и бэкап `config.json.bak` сохраняются автоматически.
 
 ---
 
 ## Интеграция с Ryoku Linux (Hyprland / Waybar)
 
-- **Ярлыки лаунчера:** `ryo FreeHand` и `ryo ComfyUI` ставятся автоматически в `~/.local/share/applications/`.
-- **Хоткеи Hyprland:** готовый блок в `desktop/hyprland-example.conf` (`SUPER+A` → FreeHand, `SUPER+SHIFT+A` → `ryo menu --dmenu`, `SUPER+CTRL+C` → ComfyUI, `SUPER+CTRL+X` → освободить GPU).
-- **Виджет Waybar:** готовый модуль в `desktop/waybar-example.jsonc` — показывает текущую модель / ComfyUI и занятую VRAM в реальном времени (ЛКМ: FreeHand, СКМ: меню, ПКМ: `ryo off`).
-- **Автодополнение по Tab:** устанавливается автоматически для Bash, Zsh и Fish.
+- **Ярлыки лаунчера:** `ryo FreeHand` и `ryo ComfyUI` ставятся в `~/.local/share/applications/`.
+- **Хоткеи Hyprland:** `desktop/hyprland-example.conf`.
+- **Виджет Waybar:** `desktop/waybar-example.jsonc`.
+- **Автодополнение по Tab:** Bash, Zsh и Fish (включая все алиасы CLI).

@@ -1,4 +1,4 @@
-"""Quick local TTFT & decode speed benchmark against Magnitude's OpenAI-compatible API."""
+"""Local TTFT & decode speed benchmark against Magnitude's OpenAI-compatible API."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,7 @@ import urllib.request
 from typing import Any
 
 from ryo import magnitude
-from ryo.config import C_BOLD, C_GREEN, C_RESET, err, info, load_state, ok
+from ryo.config import C_BOLD, C_DIM, C_GREEN, C_RESET, err, info, load_state, magnitude_endpoint, ok
 
 BENCH_PROMPT = (
     "Explain in clear technical detail how Linux systemd user units, cgroups v2, "
@@ -24,7 +24,7 @@ def run_benchmark(cfg: dict[str, Any], model_hint: str | None = None) -> int:
         err("Нет доступных моделей в Magnitude. Сначала скачай модель через `ryo pull`.")
         return 1
 
-    base = cfg["general"]["magnitude_url"].rstrip("/")
+    _, _, base = magnitude_endpoint(cfg)
     url = f"{base}/chat/completions"
     payload = {
         "model": model_id,
@@ -36,7 +36,7 @@ def run_benchmark(cfg: dict[str, Any], model_hint: str | None = None) -> int:
         "reasoning_effort": "off",
         "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"},
     }
-    info(f"Бенчмарк модели {C_BOLD}{model_id}{C_RESET} (256 токенов, streaming)...")
+    info(f"Бенчмарк модели {C_BOLD}{model_id}{C_RESET} (до 256 токенов, streaming, 1 прогон)...")
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -46,7 +46,8 @@ def run_benchmark(cfg: dict[str, Any], model_hint: str | None = None) -> int:
 
     t0 = time.perf_counter()
     first_token_at: float | None = None
-    chunks = 0
+    content_chunks = 0
+    reasoning_chunks = 0
     completion_tokens: int | None = None
     prompt_tokens: int | None = None
 
@@ -65,35 +66,51 @@ def run_benchmark(cfg: dict[str, Any], model_hint: str | None = None) -> int:
                     continue
                 if obj.get("usage"):
                     u = obj["usage"]
-                    completion_tokens = u.get("completion_tokens") or completion_tokens
-                    prompt_tokens = u.get("prompt_tokens") or prompt_tokens
+                    if isinstance(u.get("completion_tokens"), int) and u["completion_tokens"] > 0:
+                        completion_tokens = u["completion_tokens"]
+                    if isinstance(u.get("prompt_tokens"), int) and u["prompt_tokens"] > 0:
+                        prompt_tokens = u["prompt_tokens"]
                 choices = obj.get("choices") or []
                 if choices:
                     delta = (choices[0] or {}).get("delta") or {}
-                    if delta.get("content") or delta.get("reasoning_content"):
+                    has_content = bool(delta.get("content"))
+                    has_reasoning = bool(delta.get("reasoning_content"))
+                    if has_content or has_reasoning:
                         if first_token_at is None:
                             first_token_at = time.perf_counter()
-                        chunks += 1
+                        if has_content:
+                            content_chunks += 1
+                        if has_reasoning:
+                            reasoning_chunks += 1
     except (OSError, urllib.error.URLError) as exc:
         err(f"Ошибка запроса к Magnitude: {exc}")
         return 1
 
     t1 = time.perf_counter()
-    total_s = t1 - t0
-    ttft_s = (first_token_at - t0) if first_token_at else total_s
-    gen_s = max(0.001, t1 - (first_token_at or t0))
-    toks = completion_tokens if completion_tokens else chunks
+    total_chunks = content_chunks + reasoning_chunks
+    if first_token_at is None or (completion_tokens is None and total_chunks == 0):
+        err("Модель не вернула ни одного токена (пустой поток) — TTFT и скорость измерить не удалось.")
+        return 1
+
+    ttft_s = max(0.0, first_token_at - t0)
+    gen_s = max(0.001, t1 - first_token_at)
+    approx = completion_tokens is None
+    toks = completion_tokens if completion_tokens is not None else total_chunks
     tps = toks / gen_s
 
     gpu = magnitude.query_nvidia()
     ok(f"Результат для {C_BOLD}{model_id}{C_RESET}:")
     print(f"  TTFT (первый токен) : {ttft_s:.2f} s")
-    print(f"  Decode скорость     : {C_GREEN}{C_BOLD}{tps:.1f} tok/s{C_RESET} ({toks} tok за {gen_s:.2f} s)")
+    approx_note = f" {C_DIM}(оценка по SSE-чанкам; сервер не вернул usage){C_RESET}" if approx else ""
+    print(f"  Decode скорость     : {C_GREEN}{C_BOLD}{tps:.1f} tok/s{C_RESET} ({toks} tok за {gen_s:.2f} s){approx_note}")
     if prompt_tokens:
         print(f"  Prompt tokens       : {prompt_tokens}")
-    if gpu:
+    if reasoning_chunks:
+        print(f"  Reasoning chunks    : {reasoning_chunks}")
+    if gpu and gpu["vram_used_mib"] is not None and gpu["vram_total_mib"] is not None:
+        temp_s = f", {gpu['temp_c']}°C" if gpu["temp_c"] is not None else ""
         print(
-            f"  RTX 5070 сейчас     : {gpu['vram_used_mib']}/{gpu['vram_total_mib']} MiB "
-            f"(свободно {gpu['vram_free_gb']:.1f} GB), {gpu['temp_c']}°C"
+            f"  GPU сейчас          : {gpu['vram_used_mib']}/{gpu['vram_total_mib']} MiB "
+            f"(свободно {gpu['vram_free_gb']:.1f} GB){temp_s}"
         )
     return 0

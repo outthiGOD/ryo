@@ -3,16 +3,21 @@
 _ryo() {
   local -a commands
   commands=(
+    'web:Открыть FreeHand Web'
     'menu:Интерактивное меню управления (fzf / wofi)'
     'start:Загрузить модель в Magnitude'
     'stop:Выгрузить LLM из VRAM'
     'model:Переключить активную модель'
     'pull:Скачать GGUF-модель с Hugging Face'
     'preset:Показать или переключить пресет'
+    'presets:Алиас preset'
     'set:Изменить настройку (vram/ctx/temp/effort/idle)'
     'comfy:Запустить или остановить ComfyUI'
+    'comfyui:Алиас comfy'
     'off:Освободить GPU полностью (LLM + ComfyUI)'
+    'game:Алиас off (освободить GPU под игры)'
     'status:Показать статус GPU и сервисов'
+    'st:Алиас status'
     'bench:Замер TTFT и tok/s на RTX 5070'
     'audit:Журнал команд агента и блокировок'
     'guard:Проверка и настройка pre_bash guard'
@@ -37,12 +42,14 @@ _ryo() {
         preset|presets) _values 'preset' list edit agent deep chat fast ;;
         set) _values 'param' vram ctx temp effort idle ;;
         comfy|comfyui) _values 'action' stop --no-open ;;
-        logs) _values 'service' magnitude freehand comfy audit ;;
-        restart) _values 'service' all magnitude freehand ;;
+        logs) _values 'service' magnitude mag freehand fh comfy comfyui audit ;;
+        restart) _values 'service' all magnitude mag freehand fh ;;
         guard) _values 'action' test edit ;;
-        status) _values 'flag' --json --waybar ;;
-        audit) _values 'flag' --blocked -n ;;
+        status|st) _values 'flag' --json --waybar ;;
+        doctor) _values 'flag' --json ;;
+        audit) _values 'flag' --blocked -n --limit ;;
         menu) _values 'flag' --dmenu ;;
+        web) _values 'flag' --tab --no-open ;;
       esac
       ;;
   esac

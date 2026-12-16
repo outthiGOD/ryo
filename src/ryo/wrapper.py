@@ -83,7 +83,10 @@ def main() -> int:
             proc.kill()
             ret = proc.wait()
         ufile.unlink(missing_ok=True)
-    return 0 if stopping and ret in (0, -signal.SIGINT, 130) else ret
+
+    if stopping and ret in (0, -signal.SIGINT, -signal.SIGTERM, 130, 143):
+        return 0
+    return (128 + (-ret)) if ret < 0 else ret
 
 
 if __name__ == "__main__":
