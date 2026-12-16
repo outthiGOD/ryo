@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ryo ComfyUI
+GenericName=Local AI Image & Video Studio
+Comment=Выгрузить LLM из VRAM и запустить ComfyUI (RTX 5070)
+Exec=sh -c '$HOME/.local/bin/ryo comfy'
+Icon=applications-graphics
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=ai;comfyui;diffusion;flux;ryo;

@@ -1,0 +1,93 @@
+# Конфигурация и пресеты для `ryo` (Magnitude + Microsoft FreeHand Web + ComfyUI)
+# Редактировать: `ryo presets edit`
+
+[general]
+default_preset = "agent"
+magnitude_url = "http://127.0.0.1:10100/inference/v1"
+freehand_port = 8123
+comfyui_port = 8188
+comfyui_dir = "~/.local/share/comfyui"
+# Оставлять минимум 2G видеопамяти на RTX 5070 под Ryoku/Hyprland/браузер
+default_vram_reserve = "2G"
+# Автовыгрузка модели из VRAM при простое (минуты)
+idle_timeout_minutes = 20
+# Открывать FreeHand Web в режиме отдельного окна (если установлен Chromium/Brave), иначе обычная вкладка
+browser_app_mode = true
+
+# ---------------------------------------------------------------------------
+# Пресеты для Qwen4-35B-A3B-Uncensored (AtomicChat, v6, AD-IQ3_S — 31.1 GB)
+# ВАЖНО: шаблон Qwen4 принимает только reasoning_effort: off | low | high | xhigh
+# ---------------------------------------------------------------------------
+
+[presets.agent]
+description = "Системный агент + код + чат (основной режим)"
+hf_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S"
+# Заполняется автоматически после загрузки или по точному ID из `magnitude models list`
+model_match = "Qwen4-35B-A3B-Uncensored"
+context = "128k"
+vram_reserve = "2G"
+drafter = "auto"
+reasoning_effort = "high"
+temperature = 0.35
+top_p = 0.90
+top_k = 20
+min_p = 0.0
+compaction_enabled = true
+compaction_threshold = 105000
+compaction_keep_recent = 24000
+bash_timeout_s = 180
+prompt_profile = "agent"
+
+[presets.deep]
+description = "Максимальное размышление (сложный дебаг, архитектура, реверс)"
+hf_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S"
+model_match = "Qwen4-35B-A3B-Uncensored"
+context = "128k"
+vram_reserve = "2G"
+drafter = "auto"
+reasoning_effort = "xhigh"
+temperature = 0.35
+top_p = 0.90
+top_k = 20
+min_p = 0.0
+compaction_enabled = true
+compaction_threshold = 105000
+compaction_keep_recent = 24000
+bash_timeout_s = 300
+prompt_profile = "agent"
+
+[presets.chat]
+description = "Свободное общение без цензуры, быстрые ответы, без лишнего bash"
+hf_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S"
+model_match = "Qwen4-35B-A3B-Uncensored"
+context = "128k"
+vram_reserve = "2G"
+drafter = "auto"
+reasoning_effort = "low"
+temperature = 0.70
+top_p = 0.92
+top_k = 40
+min_p = 0.03
+compaction_enabled = true
+compaction_threshold = 105000
+compaction_keep_recent = 24000
+bash_timeout_s = 120
+prompt_profile = "chat"
+
+[presets.fast]
+description = "Моментальные ответы без блока размышлений (<think> отключён)"
+hf_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S"
+model_match = "Qwen4-35B-A3B-Uncensored"
+context = "64k"
+vram_reserve = "2G"
+drafter = "auto"
+reasoning_effort = "off"
+temperature = 0.50
+top_p = 0.90
+top_k = 20
+min_p = 0.0
+compaction_enabled = true
+compaction_threshold = 52000
+compaction_keep_recent = 14000
+bash_timeout_s = 120
+prompt_profile = "chat"

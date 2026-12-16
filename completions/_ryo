@@ -1,0 +1,51 @@
+#compdef ryo
+
+_ryo() {
+  local -a commands
+  commands=(
+    'menu:Интерактивное меню управления (fzf / wofi)'
+    'start:Загрузить модель в Magnitude'
+    'stop:Выгрузить LLM из VRAM'
+    'model:Переключить активную модель'
+    'pull:Скачать GGUF-модель с Hugging Face'
+    'preset:Показать или переключить пресет'
+    'set:Изменить настройку (vram/ctx/temp/effort/idle)'
+    'comfy:Запустить или остановить ComfyUI'
+    'off:Освободить GPU полностью (LLM + ComfyUI)'
+    'status:Показать статус GPU и сервисов'
+    'bench:Замер TTFT и tok/s на RTX 5070'
+    'audit:Журнал команд агента и блокировок'
+    'guard:Проверка и настройка pre_bash guard'
+    'logs:Логи сервисов (magnitude/freehand/comfy/audit)'
+    'restart:Перезапустить фоновые сервисы'
+    'update:Обновить Magnitude, FreeHand и ComfyUI'
+    'doctor:Диагностика стека'
+  )
+
+  _arguments -C \
+    '(-h --help)'{-h,--help}'[Показать справку]' \
+    '(-V --version)'{-V,--version}'[Показать версию]' \
+    '1:command:->cmd' \
+    '*::arg:->args'
+
+  case $state in
+    cmd)
+      _describe 'command' commands
+      ;;
+    args)
+      case $words[1] in
+        preset|presets) _values 'preset' list edit agent deep chat fast ;;
+        set) _values 'param' vram ctx temp effort idle ;;
+        comfy|comfyui) _values 'action' stop --no-open ;;
+        logs) _values 'service' magnitude freehand comfy audit ;;
+        restart) _values 'service' all magnitude freehand ;;
+        guard) _values 'action' test edit ;;
+        status) _values 'flag' --json --waybar ;;
+        audit) _values 'flag' --blocked -n ;;
+        menu) _values 'flag' --dmenu ;;
+      esac
+      ;;
+  esac
+}
+
+_ryo "$@"
