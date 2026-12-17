@@ -34,7 +34,6 @@ def run_benchmark(cfg: dict[str, Any], model_hint: str | None = None) -> int:
         "stream": True,
         "stream_options": {"include_usage": True},
         "reasoning_effort": "off",
-        "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"},
     }
     info(f"Бенчмарк модели {C_BOLD}{model_id}{C_RESET} (до 256 токенов, streaming, 1 прогон)...")
     req = urllib.request.Request(

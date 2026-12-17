@@ -114,10 +114,8 @@ class TestFreeHandSync(unittest.TestCase):
         fh = freehand.read_config()
         self.assertEqual(fh["reasoning_effort"], "none")
         self.assertEqual(fh["request_extra"]["reasoning_effort"], "off")
-        self.assertEqual(
-            fh["request_extra"]["chat_template_kwargs"],
-            {"enable_thinking": False, "reasoning_effort": "off"},
-        )
+        # MAG-400: Magnitude rejects BOTH top-level reasoning_effort + chat_template_kwargs controls
+        self.assertNotIn("chat_template_kwargs", fh["request_extra"])
         self.assertEqual(fh["context_window"], 65536)
         self.assertLessEqual(
             fh["compaction"]["threshold_tokens"] + fh["compaction"]["reserve_tokens"],

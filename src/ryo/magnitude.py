@@ -156,6 +156,28 @@ def stop_model(cfg: dict[str, Any] | None = None) -> None:
         run_cmd([b, "models", "stop"])
 
 
+def download_state(model_ref: str) -> str | None:
+    """
+    Best-effort download state for *model_ref* from `magnitude models list --json`:
+      'downloading' | 'ready' | None (unknown / not found in the list).
+    """
+    low_ref = model_ref.lower()
+    for m in cli_models():
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or m.get("modelId") or m.get("name") or "")
+        if not mid or (low_ref not in mid.lower() and mid.lower() not in low_ref):
+            continue
+        status = str(m.get("status") or m.get("state") or "").lower()
+        if any(s in status for s in ("download", "queued", "assess", "pull", "pending")):
+            return "downloading"
+        for k, v in m.items():
+            if "progress" in str(k).lower() and isinstance(v, (int, float)) and v < 100:
+                return "downloading"
+        return "ready"
+    return None
+
+
 def set_idle_timeout(minutes: int) -> None:
     cfg_path = magnitude_config_file()
     cfg_path.parent.mkdir(parents=True, exist_ok=True)

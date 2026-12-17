@@ -138,6 +138,31 @@ def _format_gpu_short(gpu: dict[str, Any] | None) -> tuple[str, str]:
 # Subcommands
 # ---------------------------------------------------------------------------
 
+def magnitude_load_model(model_id: str, ctx: str, drafter: str | None = None) -> str | None:
+    """
+    Apply context/drafter and load *model_id*.
+    Returns None on success, or a human-readable problem description (e.g. the
+    download is still in progress), so callers can warn instead of dying.
+    """
+    mbin = magnitude.mag_bin()
+    run_cmd([mbin, "models", "context", model_id, ctx])
+    if drafter:
+        run_cmd([mbin, "models", "drafter", model_id, str(drafter)])
+    info(f"Загружаю модель {C_BOLD}{model_id}{C_RESET} (контекст {ctx})...")
+    res = run_cmd([mbin, "models", "load", model_id])
+    output = (res.stdout or "") + (res.stderr or "")
+    if res.returncode == 0:
+        return None
+    low = output.lower()
+    if "not finished downloading" in low or ("download" in low and "progress" in low):
+        return (
+            f"Модель ещё скачивается в фоне ({model_id}). Magnitude продолжит загрузку сам; "
+            "когда она завершится, диалог заработает без дополнительных действий. "
+            "Прогресс: `ryo status` или `magnitude models list`."
+        )
+    return f"`magnitude models load` завершился с ошибкой: {output.strip()[-300:] or 'нет вывода'}"
+
+
 def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = True) -> None:
     presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
     if preset_name not in presets:
@@ -155,15 +180,14 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
     model_id = magnitude.resolve_model_id(cfg, preset.get("model_match"))
     ctx = str(preset.get("context", "128k"))
     if model_id:
-        run_cmd([magnitude.mag_bin(), "models", "context", model_id, ctx])
-        drafter = preset.get("drafter")
-        if drafter:
-            run_cmd([magnitude.mag_bin(), "models", "drafter", model_id, str(drafter)])
         if load_model:
-            info(f"Загружаю модель {C_BOLD}{model_id}{C_RESET} (контекст {ctx}, резерв VRAM {vram_reserve})...")
-            res = run_cmd([magnitude.mag_bin(), "models", "load", model_id], capture=False)
-            if res.returncode != 0:
-                warn("`magnitude models load` вернул ненулевой код — проверь `ryo status`.")
+            problem = magnitude_load_model(model_id, ctx, preset.get("drafter"))
+            if problem:
+                warn(problem)
+        else:
+            run_cmd([magnitude.mag_bin(), "models", "context", model_id, ctx])
+            if preset.get("drafter"):
+                run_cmd([magnitude.mag_bin(), "models", "drafter", model_id, str(preset["drafter"])])
     else:
         warn(
             f"Модель по шаблону '{preset.get('model_match')}' не найдена в Magnitude.\n"
@@ -204,8 +228,9 @@ def cmd_open(cfg: dict[str, Any], args: list[str]) -> int:
 
     model_id = state.get("active_model") or magnitude.resolve_model_id(cfg, preset.get("model_match"))
     if model_id and not magnitude.is_model_loaded(model_id):
-        info(f"Поднимаю модель {C_BOLD}{model_id}{C_RESET}...")
-        run_cmd([magnitude.mag_bin(), "models", "load", model_id], capture=False)
+        problem = magnitude_load_model(model_id, str(preset.get("context", "128k")), preset.get("drafter"))
+        if problem:
+            warn(problem)
 
     # Preserve settings changed in FreeHand UI; only sync automatically on first setup
     if not freehand.is_configured_for_magnitude(cfg) and preset:
@@ -303,14 +328,10 @@ def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
     vram_reserve = str(preset.get("vram_reserve", general.get("default_vram_reserve", "2G")))
     ctx = str(preset.get("context", "128k"))
     run_cmd([magnitude.mag_bin(), "memory", "set", "--vram-reserve", vram_reserve])
-    run_cmd([magnitude.mag_bin(), "models", "context", target, ctx])
-    if preset.get("drafter"):
-        run_cmd([magnitude.mag_bin(), "models", "drafter", target, str(preset["drafter"])])
 
-    info(f"Загружаю модель {C_BOLD}{target}{C_RESET} (контекст {ctx}, резерв VRAM {vram_reserve})...")
-    res = run_cmd([magnitude.mag_bin(), "models", "load", target], capture=False)
-    if res.returncode != 0:
-        return res.returncode
+    problem = magnitude_load_model(target, ctx, preset.get("drafter"))
+    if problem:
+        warn(problem)
 
     try:
         freehand.sync_preset(cfg, preset, target)
@@ -320,7 +341,10 @@ def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
 
     state["active_model"] = target
     save_state(state)
-    ok(f"Модель активна и прописана в FreeHand: {target} (контекст {ctx})")
+    if problem:
+        ok(f"Модель прописана в FreeHand: {target} (контекст {ctx}); загрузка завершится в фоне.")
+    else:
+        ok(f"Модель активна и прописана в FreeHand: {target} (контекст {ctx})")
     info("Изменения применятся к новым беседам в FreeHand Web.")
     notify.send("ryo — модель загружена", f"{target} ({ctx})")
     return 0
@@ -350,9 +374,23 @@ def cmd_pull(cfg: dict[str, Any], args: list[str]) -> int:
     run_cmd([magnitude.mag_bin(), "models", "show", ref], capture=False)
     info(f"Скачиваю {ref}...")
     res = run_cmd([magnitude.mag_bin(), "models", "pull", ref], capture=False)
-    if res.returncode == 0:
-        notify.send("ryo — модель скачана", ref)
-    return res.returncode
+    if res.returncode != 0:
+        return res.returncode
+    info("Magnitude качает модель в фоне — жду завершения (Ctrl-C продолжит загрузку в фоне)...")
+    try:
+        deadline = time.time() + 2 * 60 * 60
+        while time.time() < deadline:
+            if magnitude.download_state(ref) != "downloading":
+                break
+            time.sleep(4)
+        if magnitude.download_state(ref) == "downloading":
+            warn("Загрузка ещё продолжается (прошло 2 часа). Прогресс: `ryo status`.")
+        else:
+            ok(f"Модель полностью скачана: {ref}")
+    except KeyboardInterrupt:
+        warn("Ожидание прервано — Magnitude продолжает скачивание в фоне. Проверь прогресс: `ryo status`.")
+    notify.send("ryo — модель скачана", ref)
+    return 0
 
 
 def cmd_preset(cfg: dict[str, Any], args: list[str]) -> int:
@@ -854,11 +892,17 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
         add("systemd_linger", True if linger else None, "включён" if linger else "выключен (`loginctl enable-linger`)")
 
     sudoers_file = Path("/etc/sudoers.d/90-ryo")
-    if sudoers_file.is_file():
+    sudoers_exists = False
+    try:
+        sudoers_exists = sudoers_file.is_file()
+    except OSError:
+        sudoers_exists = False
+    if sudoers_exists:
         add("sudo_policy", True, f"настроен ({sudoers_file})")
     else:
         sudo_ok = run_cmd(["sudo", "-n", "true"]).returncode == 0
-        add("sudo_policy", True if sudo_ok else None, "NOPASSWD активен" if sudo_ok else "90-ryo не найден")
+        detail = "NOPASSWD активен" if sudo_ok else "90-ryo не найден (или нет прав на чтение /etc/sudoers.d)"
+        add("sudo_policy", True if sudo_ok else None, detail)
 
     g_ok = (
         guard.check_command("bash -c 'sudo rm -rf /'") is not None

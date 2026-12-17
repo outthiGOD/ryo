@@ -85,20 +85,24 @@ def apply_qwen4_effort(fh_cfg: dict[str, Any], effort: str) -> None:
     Map Qwen4 reasoning_effort cleanly onto FreeHand's openai-chat wire format:
       - FreeHand's LEVELS uses 'none' (not 'off') to disable reasoning.
       - Qwen4's Jinja chat template strictly accepts: 'off' | 'low' | 'high' | 'xhigh'.
-      - `request_extra` is applied last onto the request body by FreeHand, so both layers agree.
+      - Magnitude translates the top-level `reasoning_effort` into the chat template
+        itself and REJECTS requests that also carry `chat_template_kwargs` reasoning
+        controls (HTTP 400: "reasoning_effort conflicts with reasoning controls in
+        chat_template_kwargs"), so exactly ONE control goes on the wire: the top-level
+        `reasoning_effort`, overridden via `request_extra` (applied last).
     """
     req_extra = fh_cfg.setdefault("request_extra", {})
     if not isinstance(req_extra, dict):
         req_extra = {}
         fh_cfg["request_extra"] = req_extra
+    # Never duplicate reasoning controls — drop legacy chat_template_kwargs if present
+    req_extra.pop("chat_template_kwargs", None)
     if effort in ("off", "none"):
         fh_cfg["reasoning_effort"] = "none"
         req_extra["reasoning_effort"] = "off"
-        req_extra["chat_template_kwargs"] = {"enable_thinking": False, "reasoning_effort": "off"}
     else:
         fh_cfg["reasoning_effort"] = effort
         req_extra["reasoning_effort"] = effort
-        req_extra["chat_template_kwargs"] = {"enable_thinking": True, "reasoning_effort": effort}
 
 
 def compute_compaction(
