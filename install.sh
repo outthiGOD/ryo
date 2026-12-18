@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ryo v1.1.0 installer for Ryoku Linux (Arch-based, RTX 5070 12 GB + 32 GB DDR5)
+# ryo installer for Ryoku Linux (Arch-based, RTX 5070 12 GB + 32 GB DDR5) — версия берётся из pyproject.toml
 # Стек: Magnitude + Microsoft FreeHand Web (с pre_bash guard) + ComfyUI
 #
 # Использование:
@@ -350,7 +350,7 @@ else
   fi
 fi
 
-printf "\n${BOLD}${GREEN}Установка ryo v1.1.0 завершена!${OFF}\n"
+printf "\n${BOLD}${GREEN}Установка ryo v%s завершена!${OFF}\n" "$(python3 -c "import tomllib; print(tomllib.load(open('$SCRIPT_DIR/pyproject.toml','rb'))['project']['version'])" 2>/dev/null || echo '')"
 printf "Открой новый терминал и попробуй:\n"
 printf "  ${BOLD}ryo doctor${OFF}   — диагностика всего стека (GPU, RAM, диск, sudo, guard, ComfyUI)\n"
 printf "  ${BOLD}ryo status${OFF}   — статус GPU, VRAM и сервисов\n"

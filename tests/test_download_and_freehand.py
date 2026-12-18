@@ -75,6 +75,23 @@ class TestDownloadProgress(unittest.TestCase):
         with mock.patch.object(magnitude, "download_progress", return_value={"state": "ready", "downloaded": 1, "total": 1, "percent": 100.0}):
             self.assertTrue(cli.await_download_with_bar("SomeModel"))
 
+    def test_ctrl_c_in_progress_bar_does_not_raise(self) -> None:
+        """Ctrl-C inside the progress loop must return False (not raise KeyboardInterrupt)."""
+        downloading = {"state": "downloading", "downloaded": 100, "total": 1000, "percent": 10.0}
+        with mock.patch.object(
+            magnitude,
+            "download_progress",
+            side_effect=[downloading, downloading, KeyboardInterrupt()],
+        ):
+            with redirect_stdout(io.StringIO()):
+                self.assertFalse(cli.await_download_with_bar("SomeModel", poll_s=0.01))
+
+    def test_main_returns_130_on_keyboard_interrupt(self) -> None:
+        """Global Ctrl-C guard: no traceback, clean exit code 130."""
+        with mock.patch.object(cli, "_main_impl", side_effect=KeyboardInterrupt()):
+            with mock.patch.dict(os.environ, {"RYO_NO_NOTIFY": "1"}):
+                self.assertEqual(cli.main([]), 130)
+
 
 class TestFreeHandSeparation(unittest.TestCase):
     def setUp(self) -> None:

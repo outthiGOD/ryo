@@ -195,67 +195,75 @@ def await_download_with_bar(model_ref: str, *, timeout_s: float | None = None, p
     """
     Block while *model_ref* downloads, rendering a live progress bar.
     Returns True when the model is ready, False on timeout or Ctrl-C (download continues in background).
+    Ctrl-C never raises: the caller decides what to do next (e.g. open FreeHand without the model).
     """
     tty = sys.stdout.isatty()
     bar_w = 26
     start = time.time()
     deadline = (start + timeout_s) if timeout_s else None
     last_tick = start
-    last_bytes = magnitude.download_progress(model_ref).get("downloaded") or 0
+    try:
+        last_bytes = magnitude.download_progress(model_ref).get("downloaded") or 0
+    except KeyboardInterrupt:
+        return False
     speed = 0.0
     last_plain_print = 0.0
 
-    while True:
-        prog = magnitude.download_progress(model_ref)
-        state = prog["state"]
-        if state == "ready":
-            if tty:
-                sys.stdout.write("\r" + " " * 90 + "\r")
-                sys.stdout.flush()
-            return True
-        if state != "downloading":
-            if tty:
-                sys.stdout.write("\r" + " " * 90 + "\r")
-                sys.stdout.flush()
-            return True  # nothing tracked as downloading anymore
-
-        now = time.time()
-        dl = prog.get("downloaded")
-        if dl is None:
-            dl = last_bytes
-        if now - last_tick >= 2.0 and dl > last_bytes:
-            speed = (dl - last_bytes) / (now - last_tick)
-            last_tick = now
-            last_bytes = dl
-
-        total = prog.get("total")
-        pct = prog.get("percent")
-        parts: list[str] = []
-        if pct is not None and total:
-            filled = int(bar_w * pct / 100.0)
-            bar = "#" * filled + "-" * (bar_w - filled)
-            parts.append(f"[{bar}] {pct:5.1f}%  {_fmt_bytes(dl)}/{_fmt_bytes(total)}")
-            if speed > 0 and pct < 100:
-                eta = (total - dl) / speed
-                parts.append(f"{ _fmt_bytes(speed)}/s ETA {_fmt_duration(eta)}")
-        else:
-            filled = int((now / 0.6) % bar_w) if tty else bar_w // 2
-            bar = "#" * filled + "-" * (bar_w - filled)
-            parts.append(f"[{bar}] {_fmt_bytes(dl)} загружено" + (f" · {_fmt_bytes(speed)}/s" if speed > 0 else ""))
-        line = "  " + "  ".join(parts)
-
+    def _clear_line() -> None:
         if tty:
-            sys.stdout.write("\r" + line[:120].ljust(120))
+            sys.stdout.write("\r" + " " * 120 + "\r")
             sys.stdout.flush()
-        elif now - last_plain_print >= 20.0:
-            print(line)
-            last_plain_print = now
 
-        if deadline and now >= deadline:
+    try:
+        while True:
+            prog = magnitude.download_progress(model_ref)
+            state = prog["state"]
+            if state == "ready":
+                _clear_line()
+                return True
+            if state != "downloading":
+                _clear_line()
+                return True  # nothing tracked as downloading anymore
+
+            now = time.time()
+            dl = prog.get("downloaded")
+            if dl is None:
+                dl = last_bytes
+            if now - last_tick >= 2.0 and dl > last_bytes:
+                speed = (dl - last_bytes) / (now - last_tick)
+                last_tick = now
+                last_bytes = dl
+
+            total = prog.get("total")
+            pct = prog.get("percent")
+            parts: list[str] = []
+            if pct is not None and total:
+                filled = int(bar_w * pct / 100.0)
+                bar = "#" * filled + "-" * (bar_w - filled)
+                parts.append(f"[{bar}] {pct:5.1f}%  {_fmt_bytes(dl)}/{_fmt_bytes(total)}")
+                if speed > 0 and pct < 100:
+                    eta = (total - dl) / speed
+                    parts.append(f"{_fmt_bytes(speed)}/s ETA {_fmt_duration(eta)}")
+            else:
+                filled = int((now / 0.6) % bar_w) if tty else bar_w // 2
+                bar = "#" * filled + "-" * (bar_w - filled)
+                parts.append(f"[{bar}] {_fmt_bytes(dl)} загружено" + (f" · {_fmt_bytes(speed)}/s" if speed > 0 else ""))
+            line = "  " + "  ".join(parts)
+
             if tty:
-                sys.stdout.write("\n")
-            return False
-        time.sleep(poll_s)
+                sys.stdout.write("\r" + line[:120].ljust(120))
+                sys.stdout.flush()
+            elif now - last_plain_print >= 20.0:
+                print(line)
+                last_plain_print = now
+
+            if deadline and now >= deadline:
+                _clear_line()
+                return False
+            time.sleep(poll_s)
+    except KeyboardInterrupt:
+        _clear_line()
+        return False
 
 
 def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = True) -> None:
@@ -1133,7 +1141,7 @@ def print_help() -> None:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main_impl(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args and args[0] in ("-V", "--version"):
         print(f"ryo {__version__}")
@@ -1187,6 +1195,16 @@ def main(argv: list[str] | None = None) -> int:
         print_help()
         return 2
     return handler(cfg, rest)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Console entrypoint: Ctrl-C anywhere exits cleanly (130) without a traceback."""
+    try:
+        return _main_impl(argv)
+    except KeyboardInterrupt:
+        print()
+        warn("Прервано пользователем (Ctrl-C). Фоновые задачи — например, скачивание модели в Magnitude — продолжаются.")
+        return 130
 
 
 if __name__ == "__main__":
