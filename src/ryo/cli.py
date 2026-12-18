@@ -19,6 +19,7 @@ from ryo.config import (
     C_GREEN,
     C_RED,
     C_RESET,
+    C_YELLOW,
     SVC_COMFYUI,
     SVC_FREEHAND,
     SVC_MAGNITUDE,
@@ -402,54 +403,306 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
     return 1
 
 
-def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
-    use_dmenu = "--dmenu" in args or not sys.stdin.isatty()
-    menu_entries = [
-        ("open", "Открыть FreeHand Web (чат + агент)"),
-        ("preset", "Переключить пресет (agent / deep / chat / fast)"),
-        ("start", "Выбрать / запустить модель"),
-        ("comfy", "Запустить ComfyUI (с авто-выгрузкой LLM)"),
-        ("stop", "Выгрузить модель из VRAM (stop)"),
-        ("off", "Освободить GPU полностью (off / gaming)"),
-        ("bench", "Запустить бенчмарк скорости (bench)"),
-        ("status", "Показать статус (status)"),
-    ]
-    labels = [label for _, label in menu_entries]
+def _confirm(question: str, *, dmenu: bool = False) -> bool:
+    """Yes/no confirmation that works both in a TTY and in dmenu/GUI mode."""
+    if dmenu and not sys.stdin.isatty():
+        try:
+            ans = pick_item(["Да, подтверждаю", "Нет, отмена"], question, dmenu=True)
+        except NoInteractiveUIError:
+            return False
+        return ans == "Да, подтверждаю"
     try:
-        choice = pick_item(labels, "ryo control", dmenu=use_dmenu)
-    except NoInteractiveUIError as exc:
-        err(str(exc))
-        notify.send("ryo menu — ошибка", str(exc), urgency="critical")
-        return 1
+        raw = input(f"{question} [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return raw in ("y", "yes", "д", "да")
+
+
+def cmd_models(cfg: dict[str, Any], args: list[str]) -> int:
+    """
+    Управление установленными моделями:
+      ryo models [list]        — список моделей с размерами на диске и статусом
+      ryo models rm [id]       — удалить модель (с подтверждением; --yes без вопроса)
+      ryo models pull <ref>    — скачать модель (как ryo pull)
+      ryo models info [id]     — подробности по модели (magnitude models show)
+      ryo models load [id]     — загрузить модель в VRAM (как ryo start)
+    """
+    action = args[0] if args else "list"
+    positional = [a for a in args[1:] if not a.startswith("-")]
+    flags = {a for a in args if a.startswith("-")}
+    use_dmenu = "--dmenu" in flags
+    yes = "--yes" in flags or "-y" in flags
+
+    if action in ("list", "ls", "l"):
+        inv = magnitude.models_inventory()
+        if not inv:
+            info("В Magnitude пока нет моделей. Скачай: ryo pull AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S")
+            return 0
+        print(f"\n{C_BOLD}══ Установленные модели ({magnitude.magnitude_models_dir()}) ══{C_RESET}")
+        for item in inv:
+            mark = f"{C_GREEN}●{C_RESET}" if item["loaded"] else "○"
+            dl = item.get("downloaded")
+            total = item.get("total")
+            if dl and total:
+                size_s = f"{_fmt_bytes(dl)}/{_fmt_bytes(total)}"
+            elif total:
+                size_s = _fmt_bytes(total)
+            elif dl:
+                size_s = _fmt_bytes(dl)
+            else:
+                size_s = "—"
+            state_txt = {
+                "loaded": f"{C_GREEN}загружена{C_RESET}",
+                "downloading": f"{C_YELLOW}скачивается{C_RESET}",
+                "ready": "готова",
+                "unknown": f"{C_DIM}неизвестно{C_RESET}",
+            }.get(item["state"], item["state"])
+            print(f"  {mark} {item['id']}")
+            print(f"    {C_DIM}{size_s:>18}  ·  {state_txt}{C_RESET}")
+        print(f"\n{C_DIM}Удаление: ryo models rm  ·  Инфо: ryo models info{C_RESET}\n")
+        return 0
+
+    if action in ("pull", "add"):
+        return cmd_pull(cfg, positional)
+
+    if action == "load":
+        return cmd_start(cfg, (positional or []) + (["--dmenu"] if use_dmenu else []))
+
+    if action in ("info", "show"):
+        magnitude.ensure_running(cfg)
+        inv = magnitude.models_inventory()
+        ids = [i["id"] for i in inv]
+        target = positional[0] if positional else None
+        if not target:
+            try:
+                target = pick_item(ids, "Модель для просмотра", dmenu=use_dmenu)
+            except NoInteractiveUIError as exc:
+                err(str(exc))
+                return 1
+        if not target:
+            return 0
+        res = run_cmd([magnitude.mag_bin(), "models", "show", target], capture=False)
+        return res.returncode
+
+    if action in ("rm", "remove", "delete", "del"):
+        magnitude.ensure_running(cfg)
+        inv = magnitude.models_inventory()
+        ids = [i["id"] for i in inv]
+        if not ids:
+            info("Нет моделей для удаления.")
+            return 0
+        target = positional[0] if positional else None
+        if not target:
+            try:
+                target = pick_item(ids, "Какую модель удалить?", dmenu=use_dmenu)
+            except NoInteractiveUIError as exc:
+                err(str(exc))
+                return 1
+        if not target:
+            return 0
+
+        # Точное совпадение или разрешение неоднозначности
+        match = next((i for i in inv if i["id"] == target), None)
+        if match is None:
+            match = next((i for i in inv if target.lower() in i["id"].lower()), None)
+        if match is None:
+            err(f"Модель не найдена: {target}")
+            return 1
+        target = match["id"]
+
+        dl = match.get("downloaded")
+        total = match.get("total")
+        freed = total or dl
+        freed_s = f" (~{_fmt_bytes(freed)} на диске)" if freed else ""
+        if match["loaded"]:
+            warn("Эта модель сейчас загружена в VRAM — она будет выгружена перед удалением.")
+        if not yes and not _confirm(f"Удалить модель {target}{freed_s}?", dmenu=use_dmenu):
+            info("Отменено.")
+            return 0
+
+        if match["loaded"]:
+            magnitude.stop_model(cfg)
+        info(f"Удаляю {target}...")
+        res = run_cmd([magnitude.mag_bin(), "models", "rm", target])
+        out = ((res.stdout or "") + (res.stderr or "")).strip()
+        if res.returncode == 0:
+            ok(f"Модель удалена{freed_s}." if freed_s else "Модель удалена.")
+            notify.send("ryo — модель удалена", f"{target}{freed_s}")
+            return 0
+        err(f"Не удалось удалить модель: {out[-300:] or 'нет вывода'}")
+        return res.returncode
+
+    err(f"Неизвестное действие: ryo models {action}. Доступные: list | rm | pull | info | load")
+    return 1
+
+
+def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
+    """Интерактивное меню управления стеком (fzf в терминале или wofi/fuzzel/rofi по хоткею)."""
+    use_dmenu = "--dmenu" in args or not sys.stdin.isatty()
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
+    presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
+    state = load_state()
+    active_preset = state.get("active_preset") or general.get("default_preset", "agent")
+
+    def safe_pick(items: list[str], prompt: str) -> str | None:
+        return pick_item(items, prompt, dmenu=use_dmenu)
+
+    def run_model_list() -> int:
+        rc = cmd_models(cfg, ["list"])
+        if use_dmenu and not sys.stdin.isatty():
+            inv = magnitude.models_inventory()
+            top = inv[0]["id"] if inv else "нет моделей"
+            notify.send("ryo — модели", f"Установлено: {len(inv)}. Первая: {top}")
+        return rc
+
+    root = [
+        ("open", "▶  Открыть FreeHand Web + загрузить модель"),
+        ("open_no_model", "▷  Открыть FreeHand без модели"),
+        ("models", f"󰋊  Модели (загрузить / скачать / удалить)  [{len(magnitude.models_inventory()) or '—'}]"),
+        ("preset", f"󰒅  Пресет: {active_preset} → сменить"),
+        ("freehand", "󰊻  FreeHand (stop / restart)"),
+        ("comfy", "󰏘  ComfyUI (запуск / остановка)"),
+        ("off", "󰈐  Освободить GPU полностью (выгрузить всё)"),
+        ("bench", "⏱  Бенчмарк скорости (TTFT + tok/s)"),
+        ("diag", "󰋼  Диагностика и журналы (status / doctor / audit / logs)"),
+        ("update", "󰚰  Обновить стек (Magnitude + FreeHand + ComfyUI)"),
+    ]
+    choice = safe_pick([label for _, label in root], "ryo control")
     if not choice:
         return 0
-    action_map = {label: key for key, label in menu_entries}
-    action = action_map.get(choice)
+    action = next((key for key, label in root if label == choice), None)
+
     if action == "open":
         return cmd_open(cfg, [])
-    if action == "preset":
-        presets = list((cfg.get("presets") or {}).keys())
-        try:
-            p = pick_item(presets, "Выбери пресет", dmenu=use_dmenu)
-        except NoInteractiveUIError as exc:
-            err(str(exc))
-            return 1
-        if p:
-            apply_preset(cfg, p)
+    if action == "open_no_model":
+        return cmd_open(cfg, ["--no-model"])
+
+    if action == "models":
+        sub = [
+            ("list", "Показать модели и размеры на диске"),
+            ("load", "Загрузить модель в VRAM"),
+            ("pull", "Скачать модель с Hugging Face"),
+            ("rm", "Удалить модель"),
+            ("info", "Информация о модели"),
+        ]
+        s = safe_pick([label for _, label in sub], "Модели")
+        if not s:
+            return 0
+        sub_action = next((key for key, label in sub if label == s), None)
+        if sub_action == "list":
+            return run_model_list()
+        if sub_action == "load":
+            return cmd_start(cfg, ["--dmenu"] if use_dmenu else [])
+        if sub_action == "rm":
+            return cmd_models(cfg, ["rm"] + (["--dmenu"] if use_dmenu else []))
+        if sub_action == "info":
+            return cmd_models(cfg, ["info"] + (["--dmenu"] if use_dmenu else []))
+        if sub_action == "pull":
+            hf_repos: list[str] = []
+            for p in presets.values():
+                ref = p.get("hf_repo") if isinstance(p, dict) else None
+                if ref and ref not in hf_repos:
+                    hf_repos.append(str(ref))
+            hf_repos.append("Другая модель (ввести адрес)...")
+            ref_choice = safe_pick(hf_repos, "Что скачать?")
+            if not ref_choice:
+                return 0
+            if ref_choice.startswith("Другая"):
+                if sys.stdin.isatty():
+                    try:
+                        ref_choice = input("Адрес модели (owner/repo[:QUANT]): ").strip()
+                    except (EOFError, KeyboardInterrupt):
+                        return 0
+                else:
+                    err("Для ввода произвольного адреса запусти в терминале: ryo pull <owner/repo[:QUANT]>")
+                    return 1
+                if not ref_choice:
+                    return 0
+            return cmd_pull(cfg, [ref_choice])
         return 0
-    if action == "start":
-        return cmd_start(cfg, ["--dmenu"] if use_dmenu else [])
+
+    if action == "preset":
+        labels = []
+        keys: list[str] = []
+        for name, p in presets.items():
+            mark = "●" if name == active_preset else "○"
+            keys.append(name)
+            labels.append(
+                f"{mark} {name}  ·  ctx={p.get('context', '?')}  effort={p.get('reasoning_effort', '?')}  "
+                f"temp={p.get('temperature', '?')}  — {p.get('description', '')}"
+            )
+        s = safe_pick(labels, "Пресеты")
+        if s:
+            idx = labels.index(s)
+            apply_preset(cfg, keys[idx])
+        return 0
+
+    if action == "freehand":
+        s = safe_pick(
+            ["Открыть FreeHand (без модели)", "Остановить FreeHand (модель остаётся)", "Перезапустить FreeHand"],
+            "FreeHand",
+        )
+        if not s:
+            return 0
+        if s.startswith("Открыть"):
+            return cmd_freehand(cfg, ["open"] + (["--tab"] if "--tab" in args else []))
+        if s.startswith("Остановить"):
+            return cmd_freehand(cfg, ["stop"])
+        return cmd_freehand(cfg, ["restart"])
+
     if action == "comfy":
-        return cmd_comfy(cfg, [])
-    if action == "stop":
-        return cmd_stop(cfg, [])
+        comfy_up = systemd.is_active(SVC_COMFYUI)
+        labels = ["Остановить ComfyUI"] if comfy_up else ["Запустить ComfyUI (выгрузит LLM)"]
+        s = safe_pick(labels, "ComfyUI")
+        if not s:
+            return 0
+        return cmd_comfy(cfg, ["stop"] if comfy_up else [])
+
     if action == "off":
         return cmd_off(cfg, [])
     if action == "bench":
         return bench.run_benchmark(cfg)
-    if action == "status":
-        return cmd_status(cfg, [])
+
+    if action == "diag":
+        s = safe_pick(
+            [
+                "Статус (GPU / VRAM / сервисы)",
+                "Doctor (полная диагностика)",
+                "Аудит: заблокированные команды guard",
+                "Логи Magnitude",
+                "Логи FreeHand",
+                "Логи ComfyUI",
+            ],
+            "Диагностика",
+        )
+        if not s:
+            return 0
+        if s.startswith("Статус"):
+            return cmd_status(cfg, [])
+        if s.startswith("Doctor"):
+            _, cfg_error = load_config_safe()
+            return cmd_doctor(cfg, cfg_error, [])
+        if s.startswith("Аудит"):
+            return cmd_audit(cfg, ["--blocked"])
+        if "Magnitude" in s:
+            return cmd_logs(cfg, ["magnitude"])
+        if "FreeHand" in s:
+            return cmd_logs(cfg, ["freehand"])
+        return cmd_logs(cfg, ["comfy"])
+
+    if action == "update":
+        return cmd_update(cfg, [])
     return 0
+
+
+def _cmd_menu_guarded(cfg: dict[str, Any], args: list[str]) -> int:
+    """cmd_menu wrapper: UI-unavailable errors exit 1 cleanly (no traceback, with a notification)."""
+    try:
+        return cmd_menu(cfg, args)
+    except NoInteractiveUIError as exc:
+        err(str(exc))
+        notify.send("ryo menu — ошибка", str(exc), urgency="critical")
+        return 1
 
 
 def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
@@ -1121,6 +1374,9 @@ def print_help() -> None:
                                Управление FreeHand отдельно от модели
                                (open/start — без загрузки модели; stop — закрыть только FreeHand)
   ryo menu [--dmenu]           Быстрое меню управления (fzf или wofi/rofi/fuzzel)
+  ryo models [list|rm|pull|info|load]
+                               Управление моделями: список с размерами, удаление
+                               (ryo models rm [id] [--yes]), скачивание, инфо
   ryo start [модель]           Загрузить модель (с контекстом пресета)
   ryo stop                     Выгрузить только модель из VRAM (FreeHand остаётся работать)
   ryo model [модель]           Переключить активную модель
@@ -1170,9 +1426,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
     cmd, rest = args[0], args[1:]
     dispatch = {
-        "menu": cmd_menu,
+        "menu": _cmd_menu_guarded,
         "freehand": cmd_freehand,
         "fh": cmd_freehand,
+        "models": cmd_models,
         "start": cmd_start,
         "model": cmd_start,
         "stop": cmd_stop,

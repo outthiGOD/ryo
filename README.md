@@ -69,7 +69,8 @@ make lint && make test
 | `ryo freehand open\|start` | Запустить FreeHand **отдельно от модели** (без загрузки весов, без остановки ComfyUI) |
 | `ryo freehand stop` | Закрыть **только FreeHand** (модель остаётся в VRAM) |
 | `ryo freehand restart\|status` | Перезапуск / статус FreeHand |
-| `ryo menu [--dmenu]` | Быстрое меню управления (`fzf` в терминале или `wofi`/`fuzzel`/`rofi` по хоткею) |
+| `ryo menu [--dmenu]` | Многоуровневое меню: FreeHand, модели (загрузка/скачивание/удаление), пресеты, ComfyUI, диагностика, обновления |
+| `ryo models [list\|rm\|pull\|info\|load]` | Управление моделями: список с размерами на диске, **удаление** (`ryo models rm [id] [--yes]`), скачивание, инфо |
 | `ryo start [id]` / `ryo model` | Загрузить модель с контекстом пресета (выбор через `fzf`) |
 | `ryo stop` | Выгрузить **только модель** из видеопамяти (FreeHand продолжает работать) |
 | `ryo pull <hf-repo[:quant]>` | Скачать GGUF-модель с Hugging Face в Magnitude (**с прогресс-баром и ожиданием завершения**) |

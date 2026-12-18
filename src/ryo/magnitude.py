@@ -301,6 +301,59 @@ def download_state(model_ref: str) -> str | None:
     return None if st == "unknown" else st
 
 
+def models_inventory() -> list[dict[str, Any]]:
+    """
+    Installed models with on-disk sizes and load state (single disk scan):
+      [{"id", "loaded", "state": loaded|downloading|ready|unknown, "downloaded": bytes, "total": bytes|None}]
+    """
+    root = magnitude_models_dir()
+    disk_files: list[tuple[str, int]] = []
+    if root.is_dir():
+        try:
+            for p in root.rglob("*"):
+                if p.is_file():
+                    try:
+                        disk_files.append((p.name.lower(), p.stat().st_size))
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+
+    inv: list[dict[str, Any]] = []
+    for m in cli_models():
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or m.get("modelId") or m.get("name") or "")
+        if not mid:
+            continue
+        segs = _ref_segments(mid)
+        downloaded = sum(sz for name, sz in disk_files if any(s in name for s in segs))
+        sizes = [v for v in _collect_num_fields(m, ("size", "bytes", "total", "length")) if v > 1_000_000]
+        total = max(sizes) if sizes else None
+        status = str(m.get("status") or m.get("state") or "").lower()
+        loaded = _entry_is_loaded(m)
+        if loaded:
+            state = "loaded"
+        elif any(s in status for s in ("download", "queued", "assess", "pull", "pending")):
+            state = "downloading"
+        elif downloaded and total and downloaded < total * 0.995:
+            state = "downloading"
+        elif downloaded or total:
+            state = "ready"
+        else:
+            state = "unknown"
+        inv.append(
+            {
+                "id": mid,
+                "loaded": loaded,
+                "state": state,
+                "downloaded": downloaded or None,
+                "total": total,
+            }
+        )
+    return inv
+
+
 def set_idle_timeout(minutes: int) -> None:
     cfg_path = magnitude_config_file()
     cfg_path.parent.mkdir(parents=True, exist_ok=True)

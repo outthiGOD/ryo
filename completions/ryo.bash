@@ -5,7 +5,7 @@ _ryo_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    cmds="web menu freehand fh start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
+    cmds="web menu freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds" -- "$cur") )
@@ -55,6 +55,9 @@ _ryo_completions() {
             ;;
         freehand|fh)
             COMPREPLY=( $(compgen -W "open start stop restart status" -- "$cur") )
+            ;;
+        models)
+            COMPREPLY=( $(compgen -W "list ls rm remove delete pull add info show load --yes --dmenu" -- "$cur") )
             ;;
         web)
             COMPREPLY=( $(compgen -W "--tab --no-open --no-model" -- "$cur") )
