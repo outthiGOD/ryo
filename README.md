@@ -64,11 +64,15 @@ make lint && make test
 
 | Команда | Назначение |
 | :--- | :--- |
-| `ryo` | Открыть **FreeHand Web** (поднимет модель, остановит ComfyUI если был запущен) |
+| `ryo` | Открыть **FreeHand Web** + загрузить модель (остановит ComfyUI если был запущен) |
+| `ryo --no-model` | Открыть **FreeHand Web без автозагрузки модели** (ComfyUI не трогается) |
+| `ryo freehand open\|start` | Запустить FreeHand **отдельно от модели** (без загрузки весов, без остановки ComfyUI) |
+| `ryo freehand stop` | Закрыть **только FreeHand** (модель остаётся в VRAM) |
+| `ryo freehand restart\|status` | Перезапуск / статус FreeHand |
 | `ryo menu [--dmenu]` | Быстрое меню управления (`fzf` в терминале или `wofi`/`fuzzel`/`rofi` по хоткею) |
 | `ryo start [id]` / `ryo model` | Загрузить модель с контекстом пресета (выбор через `fzf`) |
-| `ryo stop` | Выгрузить LLM из видеопамяти (сервисы остаются в фоне) |
-| `ryo pull <hf-repo[:quant]>` | Скачать GGUF-модель с Hugging Face в Magnitude (с проверкой свободного места) |
+| `ryo stop` | Выгрузить **только модель** из видеопамяти (FreeHand продолжает работать) |
+| `ryo pull <hf-repo[:quant]>` | Скачать GGUF-модель с Hugging Face в Magnitude (**с прогресс-баром и ожиданием завершения**) |
 | `ryo preset [имя\|list\|edit]` | Список пресетов (с эффективным порогом compaction), переключение или редактирование |
 | `ryo set <param> <val>` | Быстро сменить `vram` (`2G`), `ctx` (`64k`/`128k`/`256k`/`auto`), `temp` (`0.0..2.0`), `effort` (`off`/`low`/`high`/`xhigh`), `idle` |
 | `ryo comfy [stop]` | **Авто-арбитраж VRAM:** выгрузить LLM → поднять ComfyUI (`127.0.0.1:8188`) |

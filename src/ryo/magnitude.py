@@ -7,6 +7,7 @@ import re
 import shutil
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from ryo import systemd
@@ -156,26 +157,148 @@ def stop_model(cfg: dict[str, Any] | None = None) -> None:
         run_cmd([b, "models", "stop"])
 
 
-def download_state(model_ref: str) -> str | None:
+def magnitude_models_dir() -> Path:
+    """Model storage folder: modelsDirectory from ~/.magnitude/config.json, else ~/.magnitude/models."""
+    try:
+        data = json.loads(magnitude_config_file().read_text(encoding="utf-8"))
+        raw = data.get("modelsDirectory") if isinstance(data, dict) else None
+        if isinstance(raw, str) and raw.strip():
+            return Path(raw).expanduser()
+    except (OSError, ValueError):
+        pass
+    return Path.home() / ".magnitude" / "models"
+
+
+_SHARD_RE = re.compile(r"-0000\d+-of-0000\d+")
+
+
+def _ref_segments(model_ref: str) -> list[str]:
     """
-    Best-effort download state for *model_ref* from `magnitude models list --json`:
-      'downloading' | 'ready' | None (unknown / not found in the list).
+    Meaningful name segments of a model reference (owner / repo / :quant / filename),
+    normalized for fuzzy matching against Magnitude model ids and disk filenames.
+    Example: 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S'
+      -> ['atomicchat', 'qwen4-35b-a3b-uncensored-gguf', 'ad-iq3_s']
     """
-    low_ref = model_ref.lower()
+    segs: list[str] = []
+    for raw in re.split(r"[/ :]", model_ref):
+        s = _SHARD_RE.sub("", raw).strip()
+        if s.lower().endswith(".gguf"):
+            s = s[:-5]
+        if len(s) >= 4 and s.lower() not in ("hf", "gguf"):
+            segs.append(s.lower())
+    return segs
+
+
+def _entry_matches(model_ref: str, mid: str) -> bool:
+    mid_low = mid.lower()
+    return any(seg in mid_low for seg in _ref_segments(model_ref))
+
+
+def _search_tokens(model_ref: str) -> list[str]:
+    """Distinctive filename tokens for on-disk matching, longest/most specific first."""
+    name = model_ref.split("/")[-1].split(":")[0]
+    name = _SHARD_RE.sub("", name)
+    if name.lower().endswith(".gguf"):
+        name = name[:-5]
+    tokens: list[str] = []
+    if name:
+        tokens.append(name)
+        stripped = re.sub(r"[-_]?gguf$", "", name, flags=re.IGNORECASE)
+        if stripped and stripped != name:
+            tokens.append(stripped)
+    # Drop tokens that are too generic to match safely
+    return [t for t in tokens if len(t) >= 6]
+
+
+def _disk_downloaded_bytes(model_ref: str) -> int | None:
+    """Sum on-disk bytes of files matching this model (best effort; None when nothing matches)."""
+    tokens = _search_tokens(model_ref)
+    root = magnitude_models_dir()
+    if not tokens or not root.is_dir():
+        return None
+    total = 0
+    found = False
+    try:
+        for p in root.rglob("*"):
+            if not p.is_file():
+                continue
+            lname = p.name.lower()
+            if any(t.lower() in lname for t in tokens):
+                try:
+                    total += p.stat().st_size
+                    found = True
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    return total if found else None
+
+
+def _collect_num_fields(obj: Any, key_terms: tuple[str, ...]) -> list[float]:
+    """Collect numeric values whose key names contain any of *key_terms* (recursive, fuzzy schema)."""
+    found: list[float] = []
+    stack: list[Any] = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                kl = str(k).lower()
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    if any(t in kl for t in key_terms):
+                        found.append(float(v))
+                elif isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return found
+
+
+def download_progress(model_ref: str) -> dict[str, Any]:
+    """
+    Best-effort download progress for *model_ref*, merging CLI JSON state with on-disk bytes:
+      {"state": "downloading"|"ready"|"unknown", "downloaded": bytes|None,
+       "total": bytes|None, "percent": float|None}
+    """
+    entry: dict[str, Any] | None = None
     for m in cli_models():
         if not isinstance(m, dict):
             continue
         mid = str(m.get("id") or m.get("modelId") or m.get("name") or "")
-        if not mid or (low_ref not in mid.lower() and mid.lower() not in low_ref):
-            continue
-        status = str(m.get("status") or m.get("state") or "").lower()
-        if any(s in status for s in ("download", "queued", "assess", "pull", "pending")):
-            return "downloading"
-        for k, v in m.items():
-            if "progress" in str(k).lower() and isinstance(v, (int, float)) and v < 100:
-                return "downloading"
-        return "ready"
-    return None
+        if mid and _entry_matches(model_ref, mid):
+            entry = m
+            break
+
+    downloaded = _disk_downloaded_bytes(model_ref)
+    total: float | None = None
+    percent: float | None = None
+    state = "unknown"
+
+    if entry is not None:
+        status = str(entry.get("status") or entry.get("state") or "").lower()
+        downloading = any(s in status for s in ("download", "queued", "assess", "pull", "pending"))
+        percs = [v for v in _collect_num_fields(entry, ("progress", "percent")) if 0.0 <= v <= 100.0]
+        sizes = [v for v in _collect_num_fields(entry, ("size", "bytes", "total", "length")) if v > 1_000_000]
+        if percs:
+            percent = max(percs)
+        if sizes:
+            total = max(sizes)
+        if not downloading:
+            if percent is not None and percent < 99.9:
+                downloading = True
+            elif total and downloaded is not None and downloaded < total * 0.995:
+                downloading = True
+        state = "downloading" if downloading else "ready"
+    # No entry in `models list`: disk bytes alone cannot prove an active download -> "unknown"
+
+    if percent is None and total and downloaded is not None and total > 0:
+        percent = min(100.0, 100.0 * downloaded / total)
+    return {"state": state, "downloaded": downloaded, "total": total, "percent": percent}
+
+
+def download_state(model_ref: str) -> str | None:
+    """Thin wrapper over download_progress: 'downloading' | 'ready' | None (unknown)."""
+    st = download_progress(model_ref)["state"]
+    return None if st == "unknown" else st
 
 
 def set_idle_timeout(minutes: int) -> None:

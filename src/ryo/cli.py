@@ -141,13 +141,24 @@ def _format_gpu_short(gpu: dict[str, Any] | None) -> tuple[str, str]:
 def magnitude_load_model(model_id: str, ctx: str, drafter: str | None = None) -> str | None:
     """
     Apply context/drafter and load *model_id*.
-    Returns None on success, or a human-readable problem description (e.g. the
-    download is still in progress), so callers can warn instead of dying.
+    If the model is still downloading, wait with a live progress bar (Ctrl-C skips the wait).
+    Returns None on success, or a human-readable problem description on failure.
     """
     mbin = magnitude.mag_bin()
     run_cmd([mbin, "models", "context", model_id, ctx])
     if drafter:
         run_cmd([mbin, "models", "drafter", model_id, str(drafter)])
+
+    prog = magnitude.download_progress(model_id)
+    if prog["state"] == "downloading":
+        info("Модель ещё скачивается — жду завершения (Ctrl-C, чтобы открыть FreeHand без ожидания)...")
+        if not await_download_with_bar(model_id):
+            return (
+                f"Модель ещё скачивается в фоне ({model_id}). Magnitude продолжит загрузку сам; "
+                "когда она завершится, диалог заработает без дополнительных действий. "
+                "Прогресс: `ryo status` или `magnitude models list`."
+            )
+
     info(f"Загружаю модель {C_BOLD}{model_id}{C_RESET} (контекст {ctx})...")
     res = run_cmd([mbin, "models", "load", model_id])
     output = (res.stdout or "") + (res.stderr or "")
@@ -161,6 +172,90 @@ def magnitude_load_model(model_id: str, ctx: str, drafter: str | None = None) ->
             "Прогресс: `ryo status` или `magnitude models list`."
         )
     return f"`magnitude models load` завершился с ошибкой: {output.strip()[-300:] or 'нет вывода'}"
+
+
+def _fmt_bytes(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+def _fmt_duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m {seconds % 60:02d}s"
+    return f"{seconds // 3600}h {(seconds % 3600) // 60:02d}m"
+
+
+def await_download_with_bar(model_ref: str, *, timeout_s: float | None = None, poll_s: float = 1.0) -> bool:
+    """
+    Block while *model_ref* downloads, rendering a live progress bar.
+    Returns True when the model is ready, False on timeout or Ctrl-C (download continues in background).
+    """
+    tty = sys.stdout.isatty()
+    bar_w = 26
+    start = time.time()
+    deadline = (start + timeout_s) if timeout_s else None
+    last_tick = start
+    last_bytes = magnitude.download_progress(model_ref).get("downloaded") or 0
+    speed = 0.0
+    last_plain_print = 0.0
+
+    while True:
+        prog = magnitude.download_progress(model_ref)
+        state = prog["state"]
+        if state == "ready":
+            if tty:
+                sys.stdout.write("\r" + " " * 90 + "\r")
+                sys.stdout.flush()
+            return True
+        if state != "downloading":
+            if tty:
+                sys.stdout.write("\r" + " " * 90 + "\r")
+                sys.stdout.flush()
+            return True  # nothing tracked as downloading anymore
+
+        now = time.time()
+        dl = prog.get("downloaded")
+        if dl is None:
+            dl = last_bytes
+        if now - last_tick >= 2.0 and dl > last_bytes:
+            speed = (dl - last_bytes) / (now - last_tick)
+            last_tick = now
+            last_bytes = dl
+
+        total = prog.get("total")
+        pct = prog.get("percent")
+        parts: list[str] = []
+        if pct is not None and total:
+            filled = int(bar_w * pct / 100.0)
+            bar = "#" * filled + "-" * (bar_w - filled)
+            parts.append(f"[{bar}] {pct:5.1f}%  {_fmt_bytes(dl)}/{_fmt_bytes(total)}")
+            if speed > 0 and pct < 100:
+                eta = (total - dl) / speed
+                parts.append(f"{ _fmt_bytes(speed)}/s ETA {_fmt_duration(eta)}")
+        else:
+            filled = int((now / 0.6) % bar_w) if tty else bar_w // 2
+            bar = "#" * filled + "-" * (bar_w - filled)
+            parts.append(f"[{bar}] {_fmt_bytes(dl)} загружено" + (f" · {_fmt_bytes(speed)}/s" if speed > 0 else ""))
+        line = "  " + "  ".join(parts)
+
+        if tty:
+            sys.stdout.write("\r" + line[:120].ljust(120))
+            sys.stdout.flush()
+        elif now - last_plain_print >= 20.0:
+            print(line)
+            last_plain_print = now
+
+        if deadline and now >= deadline:
+            if tty:
+                sys.stdout.write("\n")
+            return False
+        time.sleep(poll_s)
 
 
 def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = True) -> None:
@@ -218,7 +313,9 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
 
 
 def cmd_open(cfg: dict[str, Any], args: list[str]) -> int:
-    stop_comfy_if_running()
+    no_model = "--no-model" in args
+    if not no_model:
+        stop_comfy_if_running()
     magnitude.ensure_running(cfg)
     state = load_state()
     general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
@@ -227,7 +324,7 @@ def cmd_open(cfg: dict[str, Any], args: list[str]) -> int:
     preset = presets.get(preset_name) or (next(iter(presets.values())) if presets else {})
 
     model_id = state.get("active_model") or magnitude.resolve_model_id(cfg, preset.get("model_match"))
-    if model_id and not magnitude.is_model_loaded(model_id):
+    if model_id and not no_model and not magnitude.is_model_loaded(model_id):
         problem = magnitude_load_model(model_id, str(preset.get("context", "128k")), preset.get("drafter"))
         if problem:
             warn(problem)
@@ -242,10 +339,59 @@ def cmd_open(cfg: dict[str, Any], args: list[str]) -> int:
 
     url = freehand.ensure_web_running(cfg)
     app_mode = bool(general.get("browser_app_mode", True)) and "--tab" not in args
-    ok(f"FreeHand Web готов: {url}")
+    if no_model:
+        ok(f"FreeHand Web готов (без автозагрузки модели): {url}")
+    else:
+        ok(f"FreeHand Web готов: {url}")
     if "--no-open" not in args:
         open_url(url, app_mode=app_mode)
     return 0
+
+
+def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
+    """
+    Управление FreeHand Web независимо от модели и ComfyUI:
+      ryo freehand open     — открыть веб-интерфейс (без загрузки модели, ComfyUI не трогаем)
+      ryo freehand start    — поднять сервис и открыть (то же без автозагрузки модели)
+      ryo freehand stop     — закрыть только FreeHand (модель в VRAM остаётся)
+      ryo freehand restart  — перезапустить сервис
+      ryo freehand status   — показать статус
+    """
+    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
+    action = args[0] if args else "open"
+    rest = [a for a in args[1:] if not a.startswith("-")]
+    flags = {a for a in args[1:] if a.startswith("-")}
+
+    if action == "stop":
+        if systemd.is_active(SVC_FREEHAND):
+            info("Останавливаю FreeHand Web (модель в VRAM остаётся загруженной)...")
+            systemd.stop(SVC_FREEHAND)
+            ok("FreeHand Web остановлен.")
+            notify.send("ryo — FreeHand остановлен", "Модель в VRAM не тронута.")
+        else:
+            info("FreeHand Web уже остановлен.")
+        return 0
+
+    if action == "restart":
+        info("Перезапускаю FreeHand Web...")
+        systemd.restart(SVC_FREEHAND)
+        ok("FreeHand Web перезапущен.")
+        return 0
+
+    if action == "status":
+        return cmd_status(cfg, [])
+
+    if action in ("open", "start"):
+        # Не трогаем ComfyUI и не грузим модель — FreeHand запускается независимо
+        url = freehand.ensure_web_running(cfg)
+        ok(f"FreeHand Web готов (без автозагрузки модели): {url}")
+        if "--no-open" not in flags:
+            app_mode = bool(general.get("browser_app_mode", True)) and "--tab" not in flags
+            open_url(url, app_mode=app_mode)
+        return 0
+
+    err(f"Неизвестное действие: ryo freehand {action}. Доступные: open | start | stop | restart | status")
+    return 1
 
 
 def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
@@ -376,19 +522,15 @@ def cmd_pull(cfg: dict[str, Any], args: list[str]) -> int:
     res = run_cmd([magnitude.mag_bin(), "models", "pull", ref], capture=False)
     if res.returncode != 0:
         return res.returncode
-    info("Magnitude качает модель в фоне — жду завершения (Ctrl-C продолжит загрузку в фоне)...")
+    info("Magnitude качает модель — жду завершения (Ctrl-C продолжит загрузку в фоне):")
     try:
-        deadline = time.time() + 2 * 60 * 60
-        while time.time() < deadline:
-            if magnitude.download_state(ref) != "downloading":
-                break
-            time.sleep(4)
-        if magnitude.download_state(ref) == "downloading":
-            warn("Загрузка ещё продолжается (прошло 2 часа). Прогресс: `ryo status`.")
-        else:
+        if await_download_with_bar(ref, timeout_s=2 * 60 * 60):
             ok(f"Модель полностью скачана: {ref}")
+        else:
+            warn("Ожидание прервано/таймаут — Magnitude продолжает скачивание в фоне. Прогресс: `ryo status`.")
     except KeyboardInterrupt:
-        warn("Ожидание прервано — Magnitude продолжает скачивание в фоне. Проверь прогресс: `ryo status`.")
+        print()
+        warn("Ожидание прервано — Magnitude продолжает скачивание в фоне. Прогресс: `ryo status`.")
     notify.send("ryo — модель скачана", ref)
     return 0
 
@@ -965,10 +1107,14 @@ def print_help() -> None:
 (Magnitude + Microsoft FreeHand Web + ComfyUI)
 
 {C_BOLD}Основные команды:{C_RESET}
-  ryo                          Открыть FreeHand Web (поднимет модель, если спит)
+  ryo                          Открыть FreeHand Web + загрузить модель (если спит)
+  ryo --no-model               Открыть FreeHand Web без автозагрузки модели
+  ryo freehand [open|start|stop|restart|status]
+                               Управление FreeHand отдельно от модели
+                               (open/start — без загрузки модели; stop — закрыть только FreeHand)
   ryo menu [--dmenu]           Быстрое меню управления (fzf или wofi/rofi/fuzzel)
   ryo start [модель]           Загрузить модель (с контекстом пресета)
-  ryo stop                     Выгрузить модель из VRAM
+  ryo stop                     Выгрузить только модель из VRAM (FreeHand остаётся работать)
   ryo model [модель]           Переключить активную модель
   ryo pull <hf-repo[:quant]>   Скачать GGUF-модель с Hugging Face в Magnitude
   ryo preset [имя|list|edit]   Показать или переключить пресет (agent / deep / chat / fast)
@@ -1011,12 +1157,14 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_audit(cfg, args[1:])
 
     cfg = load_config()
-    if not args or args[0] in ("web", "--tab", "--no-open"):
+    if not args or args[0] in ("web", "--tab", "--no-open", "--no-model"):
         return cmd_open(cfg, args)
 
     cmd, rest = args[0], args[1:]
     dispatch = {
         "menu": cmd_menu,
+        "freehand": cmd_freehand,
+        "fh": cmd_freehand,
         "start": cmd_start,
         "model": cmd_start,
         "stop": cmd_stop,

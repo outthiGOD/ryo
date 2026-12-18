@@ -5,7 +5,7 @@ _ryo_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    cmds="web menu start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
+    cmds="web menu freehand fh start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds" -- "$cur") )
@@ -53,8 +53,11 @@ _ryo_completions() {
         menu)
             COMPREPLY=( $(compgen -W "--dmenu" -- "$cur") )
             ;;
+        freehand|fh)
+            COMPREPLY=( $(compgen -W "open start stop restart status" -- "$cur") )
+            ;;
         web)
-            COMPREPLY=( $(compgen -W "--tab --no-open" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--tab --no-open --no-model" -- "$cur") )
             ;;
     esac
 }

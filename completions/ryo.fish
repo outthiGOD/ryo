@@ -1,10 +1,12 @@
 # Fish completions for ryo
 complete -c ryo -f
 
-set -l ryo_cmds web menu start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help
+set -l ryo_cmds web menu freehand fh start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help
 
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a web     -d "Открыть FreeHand Web"
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a menu    -d "Интерактивное меню управления"
+complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a freehand -d "Управление FreeHand отдельно от модели"
+complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a fh      -d "Алиас freehand"
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a start   -d "Загрузить модель"
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a stop    -d "Выгрузить LLM из VRAM"
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a model   -d "Переключить модель"
@@ -36,4 +38,5 @@ complete -c ryo -n "__fish_seen_subcommand_from status st"       -a "--json --wa
 complete -c ryo -n "__fish_seen_subcommand_from doctor"          -a "--json"
 complete -c ryo -n "__fish_seen_subcommand_from audit"           -a "--blocked -n --limit"
 complete -c ryo -n "__fish_seen_subcommand_from menu"            -a "--dmenu"
-complete -c ryo -n "__fish_seen_subcommand_from web"             -a "--tab --no-open"
+complete -c ryo -n "__fish_seen_subcommand_from freehand fh"     -a "open start stop restart status"
+complete -c ryo -n "__fish_seen_subcommand_from web"             -a "--tab --no-open --no-model"

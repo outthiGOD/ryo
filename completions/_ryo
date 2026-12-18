@@ -5,6 +5,8 @@ _ryo() {
   commands=(
     'web:Открыть FreeHand Web'
     'menu:Интерактивное меню управления (fzf / wofi)'
+    'freehand:Управление FreeHand отдельно от модели'
+    'fh:Алиас freehand'
     'start:Загрузить модель в Magnitude'
     'stop:Выгрузить LLM из VRAM'
     'model:Переключить активную модель'
@@ -49,7 +51,8 @@ _ryo() {
         doctor) _values 'flag' --json ;;
         audit) _values 'flag' --blocked -n --limit ;;
         menu) _values 'flag' --dmenu ;;
-        web) _values 'flag' --tab --no-open ;;
+        freehand|fh) _values 'action' open start stop restart status ;;
+        web) _values 'flag' --tab --no-open --no-model ;;
       esac
       ;;
   esac
