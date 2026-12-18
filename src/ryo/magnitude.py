@@ -253,11 +253,83 @@ def _collect_num_fields(obj: Any, key_terms: tuple[str, ...]) -> list[float]:
     return found
 
 
+_DONE_WORDS = ("complete", "completed", "ready", "done", "finished", "available", "loaded", "cached", "up to date")
+_BUSY_WORDS = ("downloading", "download queued", "queued", "assessing", "assess", "pulling", "pending", "in progress", "in-progress", "fetching")
+
+_UNIT_MULT = {
+    "b": 1.0,
+    "kb": 1024.0,
+    "mb": 1024.0**2,
+    "gb": 1024.0**3,
+    "tb": 1024.0**4,
+    "kib": 1024.0,
+    "mib": 1024.0**2,
+    "gib": 1024.0**3,
+    "tib": 1024.0**4,
+}
+_PAIR_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)\s*/\s*(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)",
+    re.IGNORECASE,
+)
+_PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
+
+
+def _state_from_signals(status: str, percent: float | None = None) -> str | None:
+    """
+    Resolve download state from explicit signals ONLY (status text, then percent field).
+    Never from on-disk size math: a model's companion files (vision projector, drafter)
+    have different filenames and would keep the ratio below 100% forever.
+    Done-words win over busy-words ('download complete' contains 'download').
+    """
+    s = (status or "").lower()
+    if any(w in s for w in _DONE_WORDS):
+        return "ready"
+    if any(w in s for w in _BUSY_WORDS):
+        return "downloading"
+    if percent is not None and percent < 99.0:
+        return "downloading"
+    return None
+
+
+def _show_progress(model_ref: str) -> dict[str, Any]:
+    """
+    Parse live progress from `magnitude models show <ref>` (the CLI's own progress command):
+      {"downloaded": bytes|None, "total": bytes|None, "percent": float|None, "state": str|None}
+    Sums 'X / Y unit' pairs across files (shards + projector + drafter) and takes max percent.
+    """
+    b = find_bin("magnitude")
+    if not b:
+        return {}
+    res = run_cmd([b, "models", "show", model_ref], timeout=15)
+    text = ((res.stdout or "") + (res.stderr or "")).strip()
+    if res.returncode != 0 or not text:
+        return {}
+    out: dict[str, Any] = {}
+    pairs = _PAIR_RE.findall(text)
+    pcts = [float(p) for p in _PCT_RE.findall(text) if float(p) <= 100.0]
+    if pairs:
+        dl = sum(float(a) * _UNIT_MULT.get(u.lower(), 1.0) for a, u, _b, _u2 in pairs)
+        total = sum(float(bb) * _UNIT_MULT.get(u2.lower(), 1.0) for _a, _u, bb, u2 in pairs)
+        if total > 0:
+            out["downloaded"] = dl
+            out["total"] = total
+            out["percent"] = min(100.0, 100.0 * dl / total)
+    elif pcts:
+        out["percent"] = max(pcts)
+    # For the state signal the *minimum* file percent matters: one unfinished file = not done
+    st = _state_from_signals(text, min(pcts) if pcts else out.get("percent"))
+    if st:
+        out["state"] = st
+    return out
+
+
 def download_progress(model_ref: str) -> dict[str, Any]:
     """
-    Best-effort download progress for *model_ref*, merging CLI JSON state with on-disk bytes:
+    Best-effort download progress for *model_ref*:
       {"state": "downloading"|"ready"|"unknown", "downloaded": bytes|None,
        "total": bytes|None, "percent": float|None}
+    Priority for state: `models show` text -> `models list` status -> percent field.
+    Disk bytes are display-only and NEVER decide the state (companion files break ratios).
     """
     entry: dict[str, Any] | None = None
     for m in cli_models():
@@ -268,27 +340,29 @@ def download_progress(model_ref: str) -> dict[str, Any]:
             entry = m
             break
 
-    downloaded = _disk_downloaded_bytes(model_ref)
-    total: float | None = None
-    percent: float | None = None
-    state = "unknown"
+    disk = _disk_downloaded_bytes(model_ref)
+    show = _show_progress(model_ref)
 
-    if entry is not None:
-        status = str(entry.get("status") or entry.get("state") or "").lower()
-        downloading = any(s in status for s in ("download", "queued", "assess", "pull", "pending"))
+    percent: float | None = show.get("percent")
+    if percent is None and entry is not None:
         percs = [v for v in _collect_num_fields(entry, ("progress", "percent")) if 0.0 <= v <= 100.0]
-        sizes = [v for v in _collect_num_fields(entry, ("size", "bytes", "total", "length")) if v > 1_000_000]
         if percs:
             percent = max(percs)
+
+    total: float | None = show.get("total")
+    if total is None and entry is not None:
+        sizes = [v for v in _collect_num_fields(entry, ("size", "bytes", "total", "length")) if v > 1_000_000]
         if sizes:
             total = max(sizes)
-        if not downloading:
-            if percent is not None and percent < 99.9:
-                downloading = True
-            elif total and downloaded is not None and downloaded < total * 0.995:
-                downloading = True
-        state = "downloading" if downloading else "ready"
-    # No entry in `models list`: disk bytes alone cannot prove an active download -> "unknown"
+
+    downloaded: float | None = show.get("downloaded")
+    if downloaded is None:
+        downloaded = disk
+
+    status = str(entry.get("status") or entry.get("state") or "") if entry is not None else ""
+    state = show.get("state") or _state_from_signals(status, percent)
+    if state is None:
+        state = "ready" if entry is not None else "unknown"
 
     if percent is None and total and downloaded is not None and total > 0:
         percent = min(100.0, 100.0 * downloaded / total)
@@ -332,12 +406,12 @@ def models_inventory() -> list[dict[str, Any]]:
         total = max(sizes) if sizes else None
         status = str(m.get("status") or m.get("state") or "").lower()
         loaded = _entry_is_loaded(m)
+        percs = [v for v in _collect_num_fields(m, ("progress", "percent")) if 0.0 <= v <= 100.0]
+        sig = _state_from_signals(status, max(percs) if percs else None)
         if loaded:
             state = "loaded"
-        elif any(s in status for s in ("download", "queued", "assess", "pull", "pending")):
-            state = "downloading"
-        elif downloaded and total and downloaded < total * 0.995:
-            state = "downloading"
+        elif sig:
+            state = sig
         elif downloaded or total:
             state = "ready"
         else:

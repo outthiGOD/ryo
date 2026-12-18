@@ -30,7 +30,9 @@ class TestDownloadProgress(unittest.TestCase):
         mdir.mkdir(parents=True, exist_ok=True)
         for name, size in names_sizes.items():
             f = mdir / name
-            f.write_bytes(b"x" * size)
+            with f.open("wb") as fh:
+                fh.write(b"x")
+                fh.truncate(size)  # sparse file: no memory blow-up on multi-GB sizes
         return mdir
 
     def test_disk_scan_and_percent(self) -> None:
@@ -70,6 +72,65 @@ class TestDownloadProgress(unittest.TestCase):
         entry = {"id": "hf:x/SomeModel-GGUF/file.gguf", "status": "downloading"}
         with mock.patch.object(magnitude, "cli_models", return_value=[entry]):
             self.assertEqual(magnitude.download_state("SomeModel"), "downloading")
+
+    def test_companion_file_gap_never_stuck_downloading(self) -> None:
+        """
+        Regression: model shards fully on disk (31.1 GB) while total counts projector+drafter
+        (32.8 GB) under filenames the disk scan cannot see -> size math says 94.8% forever.
+        State must come from explicit signals only: a done model stays 'ready'.
+        """
+        self._write_model_files(
+            {"Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf": 15_000_000_000,
+             "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf": 16_100_000_000}
+        )
+        entry = {
+            "id": "hf:AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf",
+            "status": "ready",
+            "sizeBytes": 35_200_000_000,
+        }
+        with mock.patch.object(magnitude, "cli_models", return_value=[entry]):
+            prog = magnitude.download_progress("Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf")
+        self.assertEqual(prog["state"], "ready")
+
+        # Even with NO status at all, disk math must not decide the state
+        entry2 = {"id": entry["id"], "sizeBytes": 35_200_000_000}
+        with mock.patch.object(magnitude, "cli_models", return_value=[entry2]):
+            prog2 = magnitude.download_progress("Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf")
+        self.assertEqual(prog2["state"], "ready")
+
+    def test_done_words_win_over_busy_words(self) -> None:
+        self.assertEqual(magnitude._state_from_signals("Download complete"), "ready")
+        self.assertEqual(magnitude._state_from_signals("downloading shard 2"), "downloading")
+        self.assertIsNone(magnitude._state_from_signals(""))
+
+    def test_show_progress_parser(self) -> None:
+        text = (
+            "Model ID: hf:AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/x.gguf\n"
+            "x-00001.gguf  10.5 GiB / 15.2 GiB  69%\n"
+            "x-00002.gguf  8.0 GiB / 8.0 GiB  100%\n"
+            "vision-projector.gguf  899 MB / 899 MB  100%\n"
+            "drafter.gguf  100 MB / 790 MB  13%\n"
+            "Downloading…\n"
+        )
+        fake = subprocess.CompletedProcess(["magnitude"], 0, text, "")
+        with mock.patch.object(magnitude, "find_bin", return_value="/usr/bin/magnitude"):
+            with mock.patch.object(magnitude, "run_cmd", return_value=fake):
+                out = magnitude._show_progress("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S")
+        self.assertEqual(out["state"], "downloading")
+        expected_total = 23.2 * 1024**3 + 1689 * 1024**2  # 15.2+8.0 GiB + 899+790 MB
+        self.assertAlmostEqual(out["total"], expected_total, delta=0.01 * expected_total)
+        self.assertLess(out["downloaded"], out["total"])
+        expected_pct = 100.0 * out["downloaded"] / out["total"]
+        self.assertAlmostEqual(out["percent"], expected_pct, delta=0.01)
+        self.assertGreater(out["percent"], 70.0)
+        self.assertLess(out["percent"], 95.0)
+
+        done_text = "x.gguf 31.1 GB / 31.1 GB 100%\nDownload complete\n"
+        fake2 = subprocess.CompletedProcess(["magnitude"], 0, done_text, "")
+        with mock.patch.object(magnitude, "find_bin", return_value="/usr/bin/magnitude"):
+            with mock.patch.object(magnitude, "run_cmd", return_value=fake2):
+                out2 = magnitude._show_progress("SomeModel")
+        self.assertEqual(out2["state"], "ready")
 
     def test_await_download_with_bar_returns_true_when_ready(self) -> None:
         with mock.patch.object(magnitude, "download_progress", return_value={"state": "ready", "downloaded": 1, "total": 1, "percent": 100.0}):
