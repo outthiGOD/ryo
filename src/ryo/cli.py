@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ryo.config import SECURITY_LEVELS, security_level, set_security_level
 from ryo import __version__, audit, bench, freehand, guard, magnitude, notify, systemd
 from ryo.config import (
     C_BOLD,
@@ -367,6 +368,19 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
     """
     general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     action = args[0] if args else "open"
+    if action == "security":
+        if len(args) > 2 or (len(args) == 2 and args[1] not in SECURITY_LEVELS):
+            err("Используй: ryo fh security [low|medium|high]")
+            return 1
+        if len(args) == 2:
+            try:
+                set_security_level(args[1])
+            except OSError as exc:
+                err(f"Не удалось сохранить уровень защиты: {exc}")
+                return 1
+        level = security_level()
+        print(f"Защита FreeHand (ryo-guard): {SECURITY_LEVELS[level]} ({level})")
+        return 0
     rest = [a for a in args[1:] if not a.startswith("-")]
     flags = {a for a in args[1:] if a.startswith("-")}
     use_dmenu = "--dmenu" in flags or not sys.stdin.isatty()
@@ -433,7 +447,7 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
             open_url(url, app_mode=app_mode)
         return 0
 
-    err(f"Неизвестное действие: ryo freehand {action}. Доступные: open | start | stop | restart | use | status")
+    err(f"Неизвестное действие: ryo freehand {action}. Доступные: open | start | stop | restart | use | status | security")
     return 1
 
 
@@ -1108,6 +1122,7 @@ def collect_status(cfg: dict[str, Any]) -> dict[str, Any]:
             "comfyui": comfy_up,
         },
         "freehand_url": fh_url,
+        "security_level": security_level(),
         "comfyui_url": f"http://127.0.0.1:{comfy_port}" if comfy_up else None,
         "comfyui_port": comfy_port,
     }
@@ -1173,6 +1188,7 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
     fh_s = C_GREEN + "active" + C_RESET if data["services"]["freehand"] else C_RED + "stopped" + C_RESET
     cf_s = C_GREEN + "active" + C_RESET if data["services"]["comfyui"] else C_DIM + "stopped" + C_RESET
     print(f"  Magnitude  : {mag_s}  ({data['magnitude_endpoint']})")
+    print(f"  ryo-guard  : {SECURITY_LEVELS[data['security_level']]}")
     print(f"  FreeHand   : {fh_s}  ({data['freehand_url'] or '—'})")
     print(f"  ComfyUI    : {cf_s}  (127.0.0.1:{data['comfyui_port']})")
 
@@ -1349,12 +1365,14 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
         detail = "NOPASSWD активен" if sudo_ok else "90-ryo не найден (или нет прав на чтение /etc/sudoers.d)"
         add("sudo_policy", True if sudo_ok else None, detail)
 
+    strict = security_level() == "high"
     g_ok = (
         guard.check_command("bash -c 'sudo rm -rf /'") is not None
         and guard.check_command("/usr/sbin/mkfs.ext4 /dev/nvme0n1p2") is not None
         and guard.check_command("echo x >> /etc/sudoers") is not None
-        and guard.check_command("git commit -m 'fix mkfs detection'") is None
-        and guard.check_command("pacman -Qs nvidia") is None
+        and (guard.check_command("git commit -m 'fix mkfs detection'") is not None) == strict
+        and (guard.check_command("pacman -Qs nvidia") is not None) == strict
+        and guard.check_command("pwd") is None
     )
     add("pre_bash_guard", g_ok, "самопроверка пройдена" if g_ok else "ошибка самопроверки!")
 
@@ -1412,6 +1430,7 @@ def print_help() -> None:
 {C_BOLD}Основные команды:{C_RESET}
   ryo                          Открыть FreeHand Web + загрузить модель (если спит)
   ryo --no-model               Открыть FreeHand Web без автозагрузки модели
+  ryo freehand security [low|medium|high]  Показать или сменить уровень защиты
   ryo freehand [open|start|stop|restart|use|status]
                                Управление FreeHand отдельно от модели
                                (open/start — без загрузки модели; stop — закрыть только FreeHand;
@@ -1450,6 +1469,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     # `doctor` and `status` and `guard` work even when presets.toml is missing or broken
+    if len(args) >= 2 and args[0] in ("freehand", "fh") and args[1] == "security":
+        return cmd_freehand({}, args[1:])
     if args and args[0] == "doctor":
         cfg, cfg_error = load_config_safe()
         return cmd_doctor(cfg, cfg_error, args[1:])

@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -277,3 +278,31 @@ def system_resources(path: Path | None = None) -> dict[str, float | None]:
         "ram_total_gb": ram_total_gb,
         "ram_avail_gb": ram_avail_gb,
     }
+
+
+SECURITY_LEVELS = {"low": "низкий", "medium": "средний", "high": "высокий"}
+
+
+def security_level() -> str:
+    try:
+        level = (config_dir() / "security-level").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return "medium"
+    except (OSError, UnicodeError):
+        return "high"
+    return level if level in SECURITY_LEVELS else "high"
+
+
+def set_security_level(level: str) -> None:
+    if level not in SECURITY_LEVELS:
+        raise ValueError(level)
+    root = config_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+        path = Path(tmp.name)
+        try:
+            tmp.write((level + "\n").encode())
+            tmp.close()
+            path.replace(root / "security-level")
+        finally:
+            path.unlink(missing_ok=True)

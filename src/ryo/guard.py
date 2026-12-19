@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from ryo import notify
-from ryo.config import audit_log_file, extra_rules_file, state_dir
+from ryo.config import audit_log_file, config_dir, extra_rules_file, security_level, state_dir
 
 MAX_NESTING_DEPTH = 3
 
@@ -152,8 +152,8 @@ def _is_unsafe_dev(norm: str) -> bool:
     return False
 
 
-def _is_critical_etc(norm: str) -> bool:
-    if norm in CRITICAL_ETC_FILES:
+def _is_critical_file(norm: str) -> bool:
+    if norm in CRITICAL_ETC_FILES or norm == str(config_dir() / "security-level"):
         return True
     return norm == "/etc/sudoers.d" or norm.startswith("/etc/sudoers.d/")
 
@@ -418,7 +418,7 @@ def _check_write_target(raw_target: str, cwd: str, action: str) -> str | None:
     norm = _resolve_path(raw_target, cwd)
     if _is_unsafe_dev(norm):
         return f"Запись в блочное устройство `{raw_target}` ({action}) заблокирована."
-    if _is_critical_etc(norm):
+    if _is_critical_file(norm):
         return f"Изменение критичного системного файла `{raw_target}` ({action}) заблокировано."
     if _is_history_file(norm):
         return f"Изменение/затирание журнала истории `{raw_target}` ({action}) заблокировано."
@@ -460,7 +460,7 @@ def _parse_mv_cp_operands(args: list[str], *, flags_with_value: set[str]) -> tup
     return positional, None
 
 
-def _check_single_stage(raw_stage: str, cwd: str) -> tuple[str | None, list[str]]:
+def _check_single_stage(raw_stage: str, cwd: str, level: str) -> tuple[str | None, list[str]]:
     """
     Analyze one pipeline stage.
     Returns (block_reason_or_none, nested_shell_commands_to_inspect).
@@ -478,6 +478,9 @@ def _check_single_stage(raw_stage: str, cwd: str) -> tuple[str | None, list[str]
 
     prog = Path(tokens[0]).name
     args = tokens[1:]
+
+    if prog == "ryo" and args[:2] in (["fh", "security"], ["freehand", "security"]) and len(args) > 2:
+        return "Менять уровень защиты следует вручную в терминале.", nested
 
     # Nested shell invocations (`bash -c`, `sh -lc`, `eval`)
     if prog in SHELL_PROGS:
@@ -518,7 +521,7 @@ def _check_single_stage(raw_stage: str, cwd: str) -> tuple[str | None, list[str]
             if tok.startswith("-"):
                 continue
             norm = _resolve_path(tok, cwd)
-            if _is_unsafe_dev(norm) or _is_critical_etc(norm) or _is_protected_tree(norm) or _is_history_file(norm):
+            if _is_unsafe_dev(norm) or _is_critical_file(norm) or _is_protected_tree(norm) or _is_history_file(norm):
                 return f"Уничтожение `{tok}` через shred заблокировано.", nested
         return None, nested
 
@@ -557,11 +560,11 @@ def _check_single_stage(raw_stage: str, cwd: str) -> tuple[str | None, list[str]
         return None, nested
 
     # 8. System poweroff / shutdown / halt
-    if prog in POWER_PROGS:
+    if level != "low" and prog in POWER_PROGS:
         return f"Выключение/перезагрузка системы ({prog}) из агента заблокированы.", nested
-    if prog == "telinit" and args and args[0] in ("0", "6"):
+    if level != "low" and prog == "telinit" and args and args[0] in ("0", "6"):
         return "Выключение/перезагрузка через telinit заблокированы.", nested
-    if prog == "systemctl" and args and args[0] in ("poweroff", "halt", "kexec"):
+    if level != "low" and prog == "systemctl" and args and args[0] in ("poweroff", "halt", "kexec"):
         return f"Команда `systemctl {args[0]}` заблокирована.", nested
 
     # 9. History clearing
@@ -595,7 +598,7 @@ def _check_single_stage(raw_stage: str, cwd: str) -> tuple[str | None, list[str]
             for norm in candidates:
                 if _is_history_file(norm):
                     return f"Удаление файла истории/аудита `{raw_t}` заблокировано.", nested
-                if _is_critical_etc(norm):
+                if _is_critical_file(norm):
                     return f"Удаление критичного файла `{raw_t}` заблокировано.", nested
                 if raw_t.strip().strip("'\"") in ("/*", "/", "~", "~/", "$HOME", "${HOME}") or _is_protected_tree(norm):
                     # Block recursive removal of any protected tree AND non-recursive deletion of root/critical files
@@ -612,7 +615,7 @@ def _check_single_stage(raw_stage: str, cwd: str) -> tuple[str | None, list[str]
             if "$(" in src or "`" in src:
                 return f"Динамическая подстановка `{src}` в mv заблокирована.", nested
             norm_src = _resolve_path(src, cwd)
-            if _is_protected_tree(norm_src) or _is_critical_etc(norm_src):
+            if _is_protected_tree(norm_src) or _is_critical_file(norm_src):
                 return f"Перемещение защищённого пути `{src}` заблокировано.", nested
         if dest:
             reason = _check_write_target(dest, cwd, "mv")
@@ -818,8 +821,19 @@ def _extract_subshell_payloads(command: str) -> list[str]:
 
 
 def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str | None:
+    return _check_command(command, cwd, _depth, security_level())
+
+
+def _check_command(command: str, cwd: str | None, _depth: int, level: str) -> str | None:
     if not command or not command.strip():
         return None
+
+    if level == "high":
+        # Only single diagnostic invocations, without shell expansion or redirects.
+        if not re.fullmatch(r"[ a-zA-Z0-9_./:+-]+", command) or command.split()[0] not in {
+            "pwd", "ls", "whoami", "id", "uname", "uptime", "free", "df", "lsblk", "ps",
+        }:
+            return "Высокий уровень защиты разрешает только простые диагностические команды."
 
     if FORK_BOMB_RE.search(command):
         return "Fork-бомба заблокирована."
@@ -829,7 +843,7 @@ def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str 
     cur_cwd = _resolve_path(cwd or os.getcwd(), "/")
     chain = _split_shell_chains(command)
 
-    reason = _check_download_then_exec(chain)
+    reason = _check_download_then_exec(chain) if level != "low" else None
     if reason:
         return reason
 
@@ -849,7 +863,7 @@ def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str 
                 cur_cwd = _resolve_path(target_cd, cur_cwd)
                 continue
 
-            st_reason, st_nested = _check_single_stage(st, cur_cwd)
+            st_reason, st_nested = _check_single_stage(st, cur_cwd, level)
             if st_reason:
                 return st_reason
             nested_to_check.extend(st_nested)
@@ -864,7 +878,7 @@ def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str 
         if _depth >= MAX_NESTING_DEPTH:
             return f"Слишком глубокая вложенность shell-команд (>= {MAX_NESTING_DEPTH + 1} уровней) заблокирована."
         for inner in nested_to_check:
-            inner_reason = check_command(inner, cwd=cur_cwd, _depth=_depth + 1)
+            inner_reason = _check_command(inner, cur_cwd, _depth + 1, level)
             if inner_reason:
                 return inner_reason
 
@@ -931,8 +945,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     except Exception as exc:  # noqa: BLE001 — never crash silently with traceback
-        print(f"[ryo-guard] внутренняя ошибка проверки (команда пропущена): {exc}", file=sys.stderr)
-        return 0
+        print(f"[ryo-guard] внутренняя ошибка проверки (команда заблокирована): {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

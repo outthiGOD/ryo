@@ -53,8 +53,9 @@ _ryo_completions() {
         menu)
             COMPREPLY=( $(compgen -W "--dmenu" -- "$cur") )
             ;;
+        security) COMPREPLY=( $(compgen -W "low medium high" -- "$cur") ) ;;
         freehand|fh)
-            COMPREPLY=( $(compgen -W "open start stop restart use status" -- "$cur") )
+            COMPREPLY=( $(compgen -W "open start stop restart use status security" -- "$cur") )
             ;;
         models)
             COMPREPLY=( $(compgen -W "list ls rm remove delete pull add info show load --yes --dmenu" -- "$cur") )
