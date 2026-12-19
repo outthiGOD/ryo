@@ -68,7 +68,8 @@ make lint && make test
 | `ryo --no-model` | Открыть **FreeHand Web без автозагрузки модели** (ComfyUI не трогается) |
 | `ryo freehand open\|start` | Запустить FreeHand **отдельно от модели** (без загрузки весов, без остановки ComfyUI) |
 | `ryo freehand stop` | Закрыть **только FreeHand** (модель остаётся в VRAM) |
-| `ryo freehand restart\|status` | Перезапуск / статус FreeHand |
+| `ryo freehand restart\|status` | Перезапуск / статус FreeHand (+ список подключений) |
+| `ryo freehand use [local\|chatgpt\|имя]` | Какое подключение дефолтное для **новых** бесед (ChatGPT-подписка и локальная Qwen4 сосуществуют) |
 | `ryo menu [--dmenu]` | Многоуровневое меню: FreeHand, модели (загрузка/скачивание/удаление), пресеты, ComfyUI, диагностика, обновления |
 | `ryo models [list\|rm\|pull\|info\|load]` | Управление моделями: список с размерами на диске, **удаление** (`ryo models rm [id] [--yes]`), скачивание, инфо |
 | `ryo start [id]` / `ryo model` | Загрузить модель с контекстом пресета (выбор через `fzf`) |
@@ -87,6 +88,8 @@ make lint && make test
 | `ryo update` | Обновить Magnitude, FreeHand и ComfyUI (+ ComfyUI-Manager) |
 | `ryo doctor [--json]` | Полная диагностика (работает даже при отсутствии/поломке `presets.toml`) |
 
+> **Примечание (ChatGPT):** вход по аккаунту ChatGPT (`freehand login`) хранится отдельным подключением и **не перетирается** ryo: `ryo preset`/`ryo start` обновляют только локальный профиль «ryo · Magnitude», а дефолтным остаётся выбранное тобой подключение (`ryo freehand use local|chatgpt`).
+>
 > **Примечание:** смена пресета или параметров FreeHand (`temp`/`effort`/`ctx`) применяется к **новым** беседам в FreeHand Web; открытые беседы сохраняют свой снимок настроек. Личные инструкции пользователя в `~/.freehand/AGENTS.md`, сторонние хуки (`post_turn`, `on_session_start`), `compaction.model_overrides` и бэкап `config.json.bak` сохраняются автоматически.
 
 ---

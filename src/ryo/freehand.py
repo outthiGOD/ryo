@@ -27,6 +27,7 @@ from ryo.config import (
     freehand_lock_file,
     freehand_url_file,
     info,
+    load_config_safe,
     magnitude_endpoint,
     parse_context_tokens,
     prompts_dir,
@@ -53,6 +54,7 @@ CONNECTION_KEYS = (
 
 AGENTS_BEGIN = "<!-- ryo:begin -->"
 AGENTS_END = "<!-- ryo:end -->"
+RYO_CONNECTION_NAME = "ryo · Magnitude (local)"
 
 
 class FreeHandConfigError(ValueError):
@@ -73,10 +75,62 @@ def config_lock() -> Iterator[None]:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def _sync_active_connection(fh_cfg: dict[str, Any]) -> None:
-    cid = fh_cfg.get("active_connection")
+def _is_ryo_connection(conf: Any, ryo_base: str) -> bool:
+    """True when a FreeHand connection profile points at our local Magnitude endpoint."""
+    if not isinstance(conf, dict):
+        return False
+    if conf.get("provider") != "openai-chat":
+        return False
+    base = str(conf.get("api_base") or "").rstrip("/")
+    return (not base) or base == ryo_base.rstrip("/")
+
+
+def _ensure_ryo_profile(fh_cfg: dict[str, Any], ryo_base: str) -> str:
+    """Find (or create) our dedicated 'ryo · Magnitude' connection profile; returns its id."""
     profiles = fh_cfg.get("connections")
-    if cid and isinstance(profiles, dict) and isinstance(profiles.get(cid), dict):
+    if not isinstance(profiles, dict):
+        profiles = {}
+        fh_cfg["connections"] = profiles
+    for cid, p in profiles.items():
+        conf = p.get("config") if isinstance(p, dict) else None
+        if _is_ryo_connection(conf, ryo_base):
+            return str(cid)
+    cid = "ryo-magnitude"
+    n = 1
+    while cid in profiles:
+        n += 1
+        cid = f"ryo-magnitude-{n}"
+    profiles[cid] = {"name": RYO_CONNECTION_NAME, "config": {}}
+    return cid
+
+
+def connection_target(fh_cfg: dict[str, Any], ryo_base: str) -> tuple[dict[str, Any], str, bool]:
+    """
+    Where connection-level settings must go:
+      - (flat-config, profile_id, True) when the active connection is ours (or none yet):
+        flat keys are the active connection's snapshot in FreeHand.
+      - (profile-config, profile_id, False) when another connection (e.g. ChatGPT sign-in)
+        is the active default: we update ONLY our own profile and never touch theirs.
+    """
+    cid = _ensure_ryo_profile(fh_cfg, ryo_base)
+    profiles = fh_cfg["connections"]
+    active = fh_cfg.get("active_connection")
+    active_conf = profiles.get(active, {}).get("config") if isinstance(active, str) else None
+    foreign_active = bool(active) and active != cid and not _is_ryo_connection(active_conf, ryo_base)
+    if foreign_active:
+        conf = profiles[cid].get("config")
+        if not isinstance(conf, dict):
+            conf = {}
+            profiles[cid]["config"] = conf
+        return conf, cid, False
+    return fh_cfg, cid, True
+
+
+def finish_connection_update(fh_cfg: dict[str, Any], cid: str, applied_to_flat: bool) -> None:
+    """After mutating the target dict: activate/mirror our profile when flat was updated."""
+    profiles = fh_cfg["connections"]
+    if applied_to_flat:
+        fh_cfg["active_connection"] = cid
         profiles[cid]["config"] = {k: fh_cfg[k] for k in CONNECTION_KEYS if k in fh_cfg}
 
 
@@ -155,7 +209,6 @@ def read_config() -> dict[str, Any]:
 
 
 def write_config(fh_cfg: dict[str, Any]) -> None:
-    _sync_active_connection(fh_cfg)
     path = freehand_config_file()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.is_file():
@@ -309,11 +362,13 @@ def sync_preset(
     _, _, base = magnitude_endpoint(cfg)
     with config_lock():
         fh_cfg = read_config()
-        fh_cfg["provider"] = "openai-chat"
-        fh_cfg["api_base"] = base
-        fh_cfg["auth"] = "none"
+        target, cid, applied = connection_target(fh_cfg, base)
+
+        target["provider"] = "openai-chat"
+        target["api_base"] = base
+        target["auth"] = "none"
         if model_id:
-            fh_cfg["model"] = model_id
+            target["model"] = model_id
 
         ctx_tokens = ctx_override
         if ctx_tokens is None:
@@ -323,15 +378,16 @@ def sync_preset(
                 warn(str(exc))
                 ctx_tokens = None
         if ctx_tokens:
-            fh_cfg["context_window"] = ctx_tokens
+            target["context_window"] = ctx_tokens
 
+        # Non-connection keys are user settings in FreeHand — always flat
         fh_cfg["bash_timeout_s"] = int(preset.get("bash_timeout_s", 180))
         fh_cfg["progress_updates"] = True
         fh_cfg.setdefault("web_theme", "dark")
         fh_cfg.setdefault("shell_environment_policy", {"ignore_default_excludes": False})
 
         # Merge request_extra instead of wiping user-added sampling fields
-        req_extra = fh_cfg.get("request_extra")
+        req_extra = target.get("request_extra")
         if not isinstance(req_extra, dict):
             req_extra = {}
         req_extra["temperature"] = float(preset.get("temperature", 0.35))
@@ -343,13 +399,14 @@ def sync_preset(
                 req_extra["min_p"] = float(preset["min_p"])
             else:
                 req_extra.pop("min_p", None)
-        fh_cfg["request_extra"] = req_extra
+        target["request_extra"] = req_extra
 
         effort = str(preset.get("reasoning_effort", "high"))
-        apply_qwen4_effort(fh_cfg, effort)
+        apply_qwen4_effort(target, effort)
+        finish_connection_update(fh_cfg, cid, applied)
 
         # Merge compaction preserving `model_overrides` and any extra user keys
-        eff_ctx = ctx_tokens or int(fh_cfg.get("context_window") or 131072)
+        eff_ctx = ctx_tokens or int(target.get("context_window") or 131072)
         preset_thresh = int(preset["compaction_threshold"]) if preset.get("compaction_threshold") is not None else None
         preset_keep = int(preset["compaction_keep_recent"]) if preset.get("compaction_keep_recent") is not None else None
         comp_values = compute_compaction(
@@ -384,13 +441,23 @@ def sync_preset(
         if src_prompt.is_file():
             _sync_agents_md(src_prompt.read_text(encoding="utf-8"))
 
+        if not applied:
+            info(
+                "Локальный профиль ryo обновлён, но дефолтным подключением остаётся другое "
+                "(например, ChatGPT) — оно не тронуто. Переключиться на локальную модель: "
+                "`ryo freehand use local`."
+            )
         return fh_cfg
 
 
 def update_context(ctx_tokens: int) -> dict[str, Any]:
+    cfg0, _ = load_config_safe()
+    _, _, base = magnitude_endpoint(cfg0)
     with config_lock():
         fh_cfg = read_config()
-        fh_cfg["context_window"] = ctx_tokens
+        target, cid, applied = connection_target(fh_cfg, base)
+        target["context_window"] = ctx_tokens
+        finish_connection_update(fh_cfg, cid, applied)
         comp = fh_cfg.get("compaction")
         if not isinstance(comp, dict):
             comp = {}
@@ -398,6 +465,76 @@ def update_context(ctx_tokens: int) -> dict[str, Any]:
         fh_cfg["compaction"] = comp
         write_config(fh_cfg)
         return fh_cfg
+
+
+def list_connections() -> list[dict[str, Any]]:
+    """Saved FreeHand connections: [{id, name, provider, model, active}]."""
+    try:
+        fh_cfg = read_config()
+    except FreeHandConfigError:
+        return []
+    profiles = fh_cfg.get("connections")
+    if not isinstance(profiles, dict):
+        return []
+    active = fh_cfg.get("active_connection")
+    out: list[dict[str, Any]] = []
+    for cid, p in profiles.items():
+        conf = p.get("config") if isinstance(p, dict) else None
+        conf = conf if isinstance(conf, dict) else {}
+        out.append(
+            {
+                "id": str(cid),
+                "name": str(p.get("name") or cid) if isinstance(p, dict) else str(cid),
+                "provider": str(conf.get("provider") or "?"),
+                "auth": str(conf.get("auth") or ""),
+                "model": str(conf.get("model") or ""),
+                "active": cid == active,
+            }
+        )
+    return out
+
+
+def use_connection(selector: str) -> tuple[bool, str]:
+    """
+    Make a saved connection the default for NEW conversations (mirrors FreeHand's activate):
+      'local' / 'ryo' -> our Magnitude profile; 'chatgpt' / 'gpt' -> ChatGPT sign-in profile;
+      otherwise match by name/id substring.
+    """
+    cfg0, _ = load_config_safe()
+    _, _, base = magnitude_endpoint(cfg0)
+    with config_lock():
+        fh_cfg = read_config()
+        profiles = fh_cfg.get("connections")
+        if not isinstance(profiles, dict) or not profiles:
+            return False, "Нет сохранённых подключений FreeHand."
+        sel = selector.strip().lower()
+
+        def _match(cid: str, p: Any) -> bool:
+            conf = p.get("config") if isinstance(p, dict) else None
+            conf = conf if isinstance(conf, dict) else {}
+            name = str(p.get("name") or cid) if isinstance(p, dict) else str(cid)
+            if sel in ("local", "ryo", "qwen", "magnitude"):
+                return _is_ryo_connection(conf, base) or "ryo" in name.lower()
+            if sel in ("chatgpt", "gpt", "openai"):
+                return conf.get("auth") == "chatgpt" or conf.get("provider") == "openai-responses" \
+                    or "chatgpt" in name.lower() or "gpt" in name.lower()
+            return sel in name.lower() or sel in str(cid).lower()
+
+        found = next(((str(cid), p) for cid, p in profiles.items() if _match(cid, p)), None)
+        if found is None:
+            avail = ", ".join(str(p.get("name") or cid) for cid, p in profiles.items() if isinstance(p, dict))
+            return False, f"Подключение '{selector}' не найдено. Доступные: {avail or '—'}"
+        cid, prof = found
+        conf = prof.get("config") if isinstance(prof, dict) else {}
+        conf = conf if isinstance(conf, dict) else {}
+        # Mirror FreeHand's activate(): flat keys become the chosen connection's snapshot
+        for k in CONNECTION_KEYS:
+            fh_cfg.pop(k, None)
+        fh_cfg.update({k: conf[k] for k in CONNECTION_KEYS if k in conf})
+        fh_cfg["active_connection"] = cid
+        write_config(fh_cfg)
+        name = str(prof.get("name") or cid) if isinstance(prof, dict) else str(cid)
+        return True, name
 
 
 def ensure_web_running(cfg: dict[str, Any]) -> str:

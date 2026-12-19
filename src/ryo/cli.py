@@ -364,12 +364,14 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
       ryo freehand start    — поднять сервис и открыть (то же без автозагрузки модели)
       ryo freehand stop     — закрыть только FreeHand (модель в VRAM остаётся)
       ryo freehand restart  — перезапустить сервис
-      ryo freehand status   — показать статус
+      ryo freehand use [local|chatgpt|имя] — какое подключение дефолтное для новых бесед
+      ryo freehand status   — показать статус и список подключений
     """
     general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     action = args[0] if args else "open"
     rest = [a for a in args[1:] if not a.startswith("-")]
     flags = {a for a in args[1:] if a.startswith("-")}
+    use_dmenu = "--dmenu" in flags or not sys.stdin.isatty()
 
     if action == "stop":
         if systemd.is_active(SVC_FREEHAND):
@@ -390,6 +392,40 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
     if action == "status":
         return cmd_status(cfg, [])
 
+    if action == "use":
+        sel = rest[0] if rest else None
+        if not sel:
+            conns = freehand.list_connections()
+            if not conns:
+                err("Нет сохранённых подключений FreeHand.")
+                return 1
+            labels = [
+                f"{c['name']}  ·  {c['provider']}" + ("  ·  текущее" if c["active"] else "")
+                for c in conns
+            ]
+            choice = pick_item(labels, "Дефолтное подключение", dmenu=use_dmenu)
+            if not choice:
+                return 0
+            sel = conns[labels.index(choice)]["id"]
+        ok_flag, msg = freehand.use_connection(str(sel))
+        if ok_flag:
+            ok(f"Дефолтное подключение для новых бесед: {msg}")
+            notify.send("ryo — подключение изменено", f"Новые беседы: {msg}")
+            return 0
+        err(msg)
+        return 1
+
+    if action == "status":
+        conns = freehand.list_connections()
+        if conns:
+            print(f"\n{C_BOLD}Подключения FreeHand:{C_RESET}")
+            for c in conns:
+                mark = f"{C_GREEN}●{C_RESET}" if c["active"] else "○"
+                model_s = f"  {C_DIM}{c['model']}{C_RESET}" if c["model"] else ""
+                print(f"  {mark} {c['name']}  ({c['provider']}){model_s}")
+            print()
+        return cmd_status(cfg, [])
+
     if action in ("open", "start"):
         # Не трогаем ComfyUI и не грузим модель — FreeHand запускается независимо
         url = freehand.ensure_web_running(cfg)
@@ -399,7 +435,7 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
             open_url(url, app_mode=app_mode)
         return 0
 
-    err(f"Неизвестное действие: ryo freehand {action}. Доступные: open | start | stop | restart | status")
+    err(f"Неизвестное действие: ryo freehand {action}. Доступные: open | start | stop | restart | use | status")
     return 1
 
 
@@ -916,11 +952,15 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
         try:
             with freehand.config_lock():
                 fh_cfg = freehand.read_config()
-                req_extra = fh_cfg.setdefault("request_extra", {})
+                _c0, _ = load_config_safe()
+                _, _, _base = magnitude_endpoint(_c0)
+                target, cid, applied = freehand.connection_target(fh_cfg, _base)
+                req_extra = target.setdefault("request_extra", {})
                 if not isinstance(req_extra, dict):
                     req_extra = {}
-                    fh_cfg["request_extra"] = req_extra
+                    target["request_extra"] = req_extra
                 req_extra["temperature"] = t
+                freehand.finish_connection_update(fh_cfg, cid, applied)
                 freehand.write_config(fh_cfg)
         except freehand.FreeHandConfigError as exc:
             err(str(exc))
@@ -935,7 +975,11 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
         try:
             with freehand.config_lock():
                 fh_cfg = freehand.read_config()
-                freehand.apply_qwen4_effort(fh_cfg, val)
+                _c0, _ = load_config_safe()
+                _, _, _base = magnitude_endpoint(_c0)
+                target, cid, applied = freehand.connection_target(fh_cfg, _base)
+                freehand.apply_qwen4_effort(target, val)
+                freehand.finish_connection_update(fh_cfg, cid, applied)
                 freehand.write_config(fh_cfg)
         except freehand.FreeHandConfigError as exc:
             err(str(exc))
@@ -1370,9 +1414,10 @@ def print_help() -> None:
 {C_BOLD}Основные команды:{C_RESET}
   ryo                          Открыть FreeHand Web + загрузить модель (если спит)
   ryo --no-model               Открыть FreeHand Web без автозагрузки модели
-  ryo freehand [open|start|stop|restart|status]
+  ryo freehand [open|start|stop|restart|use|status]
                                Управление FreeHand отдельно от модели
-                               (open/start — без загрузки модели; stop — закрыть только FreeHand)
+                               (open/start — без загрузки модели; stop — закрыть только FreeHand;
+                               use local|chatgpt — дефолтное подключение для новых бесед)
   ryo menu [--dmenu]           Быстрое меню управления (fzf или wofi/rofi/fuzzel)
   ryo models [list|rm|pull|info|load]
                                Управление моделями: список с размерами, удаление

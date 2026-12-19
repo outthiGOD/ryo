@@ -39,6 +39,6 @@ complete -c ryo -n "__fish_seen_subcommand_from status st"       -a "--json --wa
 complete -c ryo -n "__fish_seen_subcommand_from doctor"          -a "--json"
 complete -c ryo -n "__fish_seen_subcommand_from audit"           -a "--blocked -n --limit"
 complete -c ryo -n "__fish_seen_subcommand_from menu"            -a "--dmenu"
-complete -c ryo -n "__fish_seen_subcommand_from freehand fh"     -a "open start stop restart status"
+complete -c ryo -n "__fish_seen_subcommand_from freehand fh"     -a "open start stop restart use status"
 complete -c ryo -n "__fish_seen_subcommand_from models"          -a "list ls rm remove delete pull add info show load"
 complete -c ryo -n "__fish_seen_subcommand_from web"             -a "--tab --no-open --no-model"

@@ -1,12 +1,14 @@
 """Unit tests for ryo.freehand data safety, compaction consistency, hooks, and AGENTS.md preservation."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -159,6 +161,98 @@ class TestFreeHandSync(unittest.TestCase):
         self.assertIn("my-custom-check", str(fh["hooks"]["pre_bash"][0]))
         self.assertNotIn("post_bash", fh["hooks"])
         self.assertEqual(agents.read_text(encoding="utf-8").strip(), "# User notes")
+
+
+class TestChatGPTCoexistence(unittest.TestCase):
+    """FreeHand must keep a ChatGPT sign-in connection intact while ryo manages the local model."""
+
+    def setUp(self) -> None:
+        self._old_home = os.environ.get("HOME")
+        self._tmp = Path(tempfile.mkdtemp())
+        os.environ["HOME"] = str(self._tmp)
+        root = Path(__file__).resolve().parents[1]
+        (self._tmp / ".config" / "ryo" / "prompts").mkdir(parents=True)
+        shutil.copy(root / "config" / "presets.toml", self._tmp / ".config" / "ryo" / "presets.toml")
+        shutil.copy(root / "config" / "prompts" / "agent.md", self._tmp / ".config" / "ryo" / "prompts" / "agent.md")
+        (self._tmp / ".freehand").mkdir(parents=True)
+        (self._tmp / ".freehand" / "config.json").write_text(
+            json.dumps(
+                {
+                    "active_connection": "gpt",
+                    "connections": {
+                        "gpt": {
+                            "name": "ChatGPT",
+                            "config": {
+                                "provider": "openai-responses",
+                                "auth": "chatgpt",
+                                "model": "gpt-6.1-sol",
+                                "api_base": "https://api.openai.com/v1",
+                            },
+                        }
+                    },
+                    "provider": "openai-responses",
+                    "auth": "chatgpt",
+                    "model": "gpt-6.1-sol",
+                    "api_base": "https://api.openai.com/v1",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        if self._old_home is not None:
+            os.environ["HOME"] = self._old_home
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def test_sync_preset_never_stomps_chatgpt_connection(self) -> None:
+        cfg = config.load_config()
+        with redirect_stdout(io.StringIO()):
+            freehand.sync_preset(cfg, cfg["presets"]["agent"], "Qwen4-LOCAL-ID")
+        fh = freehand.read_config()
+        # Flat keys (= active connection snapshot) stay ChatGPT's
+        self.assertEqual(fh["provider"], "openai-responses")
+        self.assertEqual(fh["model"], "gpt-6.1-sol")
+        self.assertEqual(fh["active_connection"], "gpt")
+        # The ChatGPT profile itself is untouched
+        self.assertEqual(fh["connections"]["gpt"]["config"]["provider"], "openai-responses")
+        self.assertEqual(fh["connections"]["gpt"]["config"]["model"], "gpt-6.1-sol")
+        # Local settings live in a dedicated ryo profile
+        local = next(
+            p["config"] for p in fh["connections"].values() if p.get("name", "").startswith("ryo")
+        )
+        self.assertEqual(local["provider"], "openai-chat")
+        self.assertEqual(local["model"], "Qwen4-LOCAL-ID")
+        self.assertIn("10100", str(local["api_base"]))
+        # Non-connection settings still apply to new sessions
+        self.assertIn("compaction", fh)
+        self.assertIn("hooks", fh)
+
+    def test_use_connection_switches_default_back_and_forth(self) -> None:
+        cfg = config.load_config()
+        with redirect_stdout(io.StringIO()):
+            freehand.sync_preset(cfg, cfg["presets"]["agent"], "Qwen4-LOCAL-ID")
+
+        ok_flag, name = freehand.use_connection("local")
+        self.assertTrue(ok_flag)
+        fh = freehand.read_config()
+        self.assertEqual(fh["provider"], "openai-chat")
+        self.assertEqual(fh["model"], "Qwen4-LOCAL-ID")
+
+        ok_flag2, name2 = freehand.use_connection("chatgpt")
+        self.assertTrue(ok_flag2)
+        fh2 = freehand.read_config()
+        self.assertEqual(fh2["provider"], "openai-responses")
+        self.assertEqual(fh2["model"], "gpt-6.1-sol")
+        self.assertEqual(fh2["active_connection"], "gpt")
+
+    def test_list_connections(self) -> None:
+        cfg = config.load_config()
+        with redirect_stdout(io.StringIO()):
+            freehand.sync_preset(cfg, cfg["presets"]["agent"], "Qwen4-LOCAL-ID")
+        conns = freehand.list_connections()
+        names = {c["name"] for c in conns}
+        self.assertIn("ChatGPT", names)
+        self.assertTrue(any(c["active"] for c in conns))
 
 
 if __name__ == "__main__":
