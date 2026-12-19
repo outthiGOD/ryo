@@ -57,6 +57,8 @@ def api_models(cfg: dict[str, Any]) -> list[str]:
         with urllib.request.urlopen(f"{base}/models", timeout=3.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         items = data.get("data", []) if isinstance(data, dict) else []
+        if not isinstance(items, list):
+            return []
         return [str(item["id"]) for item in items if isinstance(item, dict) and item.get("id")]
     except (OSError, ValueError, urllib.error.URLError):
         return []
@@ -129,6 +131,10 @@ def loaded_model_name() -> str | None:
 
 def resolve_model_id(cfg: dict[str, Any], hint: str | None) -> str | None:
     a_ids = api_models(cfg)
+    if a_ids and not hint:
+        return a_ids[0]
+    if hint in a_ids:
+        return hint
     c_ids = [
         str(m.get("id") or m.get("modelId") or m.get("name"))
         for m in cli_models()
@@ -169,7 +175,7 @@ def magnitude_models_dir() -> Path:
     return Path.home() / ".magnitude" / "models"
 
 
-_SHARD_RE = re.compile(r"-0000\d+-of-0000\d+")
+_SHARD_RE = re.compile(r"-\d{5}-of-\d{5}(?=\.|$)")
 
 
 def _ref_segments(model_ref: str) -> list[str]:
@@ -253,8 +259,11 @@ def _collect_num_fields(obj: Any, key_terms: tuple[str, ...]) -> list[float]:
     return found
 
 
-_DONE_WORDS = ("complete", "completed", "ready", "done", "finished", "available", "loaded", "cached", "up to date")
-_BUSY_WORDS = ("downloading", "download queued", "queued", "assessing", "assess", "pulling", "pending", "in progress", "in-progress", "fetching")
+_DONE_RE = re.compile(r"\b(?:completed?|ready|done|finished|available|loaded|cached|up to date)\b")
+_BUSY_RE = re.compile(r"\b(?:downloading|queued|assess(?:ing)?|pulling|pending|in[ -]progress|fetching)\b")
+_UNREADY_RE = re.compile(
+    r"\b(?:unavailable|failed|cancelled|canceled|not (?:ready|available|downloaded|complete))\b"
+)
 
 _UNIT_MULT = {
     "b": 1.0,
@@ -279,15 +288,19 @@ def _state_from_signals(status: str, percent: float | None = None) -> str | None
     Resolve download state from explicit signals ONLY (status text, then percent field).
     Never from on-disk size math: a model's companion files (vision projector, drafter)
     have different filenames and would keep the ratio below 100% forever.
-    Done-words win over busy-words ('download complete' contains 'download').
+    Active transfers take precedence over completion messages for individual files.
     """
     s = (status or "").lower()
-    if any(w in s for w in _DONE_WORDS):
+    if _BUSY_RE.search(s):
+        return "downloading"
+    if _UNREADY_RE.search(s):
+        return "unknown"
+    if percent is not None and percent < 100.0:
+        return "downloading"
+    if re.search(r"\bincomplete\b", s):
+        return "unknown"
+    if _DONE_RE.search(s):
         return "ready"
-    if any(w in s for w in _BUSY_WORDS):
-        return "downloading"
-    if percent is not None and percent < 99.0:
-        return "downloading"
     return None
 
 
@@ -340,7 +353,6 @@ def download_progress(model_ref: str) -> dict[str, Any]:
             entry = m
             break
 
-    disk = _disk_downloaded_bytes(model_ref)
     show = _show_progress(model_ref)
 
     percent: float | None = show.get("percent")
@@ -357,7 +369,7 @@ def download_progress(model_ref: str) -> dict[str, Any]:
 
     downloaded: float | None = show.get("downloaded")
     if downloaded is None:
-        downloaded = disk
+        downloaded = _disk_downloaded_bytes(model_ref)
 
     status = str(entry.get("status") or entry.get("state") or "") if entry is not None else ""
     state = show.get("state") or _state_from_signals(status, percent)

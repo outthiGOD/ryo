@@ -9,6 +9,39 @@ from ryo import config, magnitude
 
 
 class TestMagnitude(unittest.TestCase):
+    def test_partial_download_signals(self) -> None:
+        for status in ("Downloaded 2 GB", "incomplete", "one shard complete, downloading next"):
+            with self.subTest(status=status):
+                self.assertEqual(magnitude._state_from_signals(status, 99.5), "downloading")
+        for status in ("not ready", "unavailable", "download failed"):
+            with self.subTest(status=status), mock.patch.object(
+                magnitude, "cli_models", return_value=[{"id": "example", "status": status}]
+            ), mock.patch.object(magnitude, "_show_progress", return_value={}):
+                self.assertIsNone(magnitude.download_state("example"))
+
+    def test_live_bytes_skip_disk_scan(self) -> None:
+        live = {"downloaded": 0, "total": 500, "state": "downloading"}
+        with mock.patch.object(magnitude, "cli_models", return_value=[]), mock.patch.object(
+            magnitude, "_show_progress", return_value=live
+        ), mock.patch.object(magnitude, "_disk_downloaded_bytes") as scan:
+            self.assertEqual(magnitude.download_progress("example")["downloaded"], 0)
+            scan.assert_not_called()
+
+    def test_large_shard_set(self) -> None:
+        self.assertEqual(magnitude._search_tokens("example-00012-of-00020.gguf"), ["example"])
+
+    def test_api_null_data(self) -> None:
+        with mock.patch.object(magnitude.urllib.request, "urlopen") as request:
+            request.return_value.__enter__.return_value.read.return_value = b'{"data":null}'
+            self.assertEqual(magnitude.api_models({}), [])
+
+    def test_exact_api_match_skips_cli(self) -> None:
+        with mock.patch.object(magnitude, "api_models", return_value=["example"]), mock.patch.object(
+            magnitude, "cli_models", return_value=[]
+        ) as cli:
+            self.assertEqual(magnitude.resolve_model_id({}, "example"), "example")
+            cli.assert_not_called()
+
     def test_query_nvidia_handles_na_and_not_supported(self) -> None:
         """REL-002: nvidia-smi returning [N/A] or [Not Supported] must not crash."""
         cases = [

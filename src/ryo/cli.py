@@ -155,8 +155,7 @@ def magnitude_load_model(model_id: str, ctx: str, drafter: str | None = None) ->
         info("Модель ещё скачивается — жду завершения (Ctrl-C, чтобы открыть FreeHand без ожидания)...")
         if not await_download_with_bar(model_id):
             return (
-                f"Модель ещё скачивается в фоне ({model_id}). Magnitude продолжит загрузку сам; "
-                "когда она завершится, диалог заработает без дополнительных действий. "
+                f"Не удалось подтвердить завершение загрузки ({model_id}). "
                 "Прогресс: `ryo status` или `magnitude models list`."
             )
 
@@ -195,7 +194,7 @@ def _fmt_duration(seconds: float) -> str:
 def await_download_with_bar(model_ref: str, *, timeout_s: float | None = None, poll_s: float = 1.0) -> bool:
     """
     Block while *model_ref* downloads, rendering a live progress bar.
-    Returns True when the model is ready, False on timeout or Ctrl-C (download continues in background).
+    Returns True when the model is ready, False on unknown state, timeout or Ctrl-C.
     Ctrl-C never raises: the caller decides what to do next (e.g. open FreeHand without the model).
     """
     tty = sys.stdout.isatty()
@@ -203,10 +202,7 @@ def await_download_with_bar(model_ref: str, *, timeout_s: float | None = None, p
     start = time.time()
     deadline = (start + timeout_s) if timeout_s else None
     last_tick = start
-    try:
-        last_bytes = magnitude.download_progress(model_ref).get("downloaded") or 0
-    except KeyboardInterrupt:
-        return False
+    last_bytes: float | None = None
     speed = 0.0
     last_plain_print = 0.0
 
@@ -224,10 +220,12 @@ def await_download_with_bar(model_ref: str, *, timeout_s: float | None = None, p
                 return True
             if state != "downloading":
                 _clear_line()
-                return True  # nothing tracked as downloading anymore
+                return False
 
             now = time.time()
             dl = prog.get("downloaded")
+            if last_bytes is None:
+                last_bytes = dl or 0
             if dl is None:
                 dl = last_bytes
             if now - last_tick >= 2.0 and dl > last_bytes:
@@ -823,12 +821,12 @@ def cmd_pull(cfg: dict[str, Any], args: list[str]) -> int:
     try:
         if await_download_with_bar(ref, timeout_s=2 * 60 * 60):
             ok(f"Модель полностью скачана: {ref}")
+            notify.send("ryo — модель скачана", ref)
         else:
-            warn("Ожидание прервано/таймаут — Magnitude продолжает скачивание в фоне. Прогресс: `ryo status`.")
+            warn("Завершение загрузки не подтверждено. Прогресс: `ryo status`.")
     except KeyboardInterrupt:
         print()
         warn("Ожидание прервано — Magnitude продолжает скачивание в фоне. Прогресс: `ryo status`.")
-    notify.send("ryo — модель скачана", ref)
     return 0
 
 

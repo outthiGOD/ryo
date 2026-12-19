@@ -136,6 +136,19 @@ class TestDownloadProgress(unittest.TestCase):
         with mock.patch.object(magnitude, "download_progress", return_value={"state": "ready", "downloaded": 1, "total": 1, "percent": 100.0}):
             self.assertTrue(cli.await_download_with_bar("SomeModel"))
 
+    def test_pull_notifies_only_on_confirmed_completion(self) -> None:
+        for state in ("unknown", "ready"):
+            with self.subTest(state=state), redirect_stdout(io.StringIO()), (
+                mock.patch.object(cli, "system_resources", return_value={"disk_free_gb": 50})
+            ), mock.patch.object(magnitude, "ensure_running"), mock.patch.object(
+                magnitude, "mag_bin", return_value="magnitude"
+            ), mock.patch.object(cli, "run_cmd", return_value=subprocess.CompletedProcess([], 0)), mock.patch.object(
+                magnitude, "download_progress", return_value={"state": state}
+            ) as progress, mock.patch.object(cli.notify, "send") as send:
+                self.assertEqual(cli.cmd_pull({}, ["example"]), 0)
+                progress.assert_called_once_with("example")
+                self.assertEqual(send.call_count, int(state == "ready"))
+
     def test_ctrl_c_in_progress_bar_does_not_raise(self) -> None:
         """Ctrl-C inside the progress loop must return False (not raise KeyboardInterrupt)."""
         downloading = {"state": "downloading", "downloaded": 100, "total": 1000, "percent": 10.0}
