@@ -1,6 +1,7 @@
 .PHONY: test lint install uninstall clean
 
 test:
+	PYTHONPATH=src python3 -c 'import tomllib, ryo; assert tomllib.load(open("pyproject.toml", "rb"))["project"]["version"] == ryo.__version__'
 	PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 lint:

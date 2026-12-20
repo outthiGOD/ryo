@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ryo.config import SECURITY_LEVELS, security_level, set_security_level
-from ryo import __version__, audit, bench, freehand, guard, magnitude, notify, systemd
+from ryo import __version__, audit, bench, freehand, guard, magnitude, maintenance, notify, panel, systemd
 from ryo.config import (
     C_BOLD,
     C_DIM,
@@ -481,6 +481,15 @@ def cmd_models(cfg: dict[str, Any], args: list[str]) -> int:
     use_dmenu = "--dmenu" in flags
     yes = "--yes" in flags or "-y" in flags
 
+    if action == "search":
+        return panel.search(" ".join(positional))
+    if action == "verify":
+        issues = maintenance.verify_models(magnitude.magnitude_models_dir())
+        for issue in issues:
+            warn(issue)
+        if not issues:
+            ok("Заголовки GGUF и номера частей проверены.")
+        return int(bool(issues))
     if action in ("list", "ls", "l"):
         inv = magnitude.models_inventory()
         if not inv:
@@ -1072,24 +1081,30 @@ def cmd_restart(_cfg: dict[str, Any], args: list[str]) -> int:
 
 
 def cmd_update(cfg: dict[str, Any], _args: list[str]) -> int:
+    if _args in (["self"], ["rollback"]):
+        from . import updater
+        return updater.update(rollback=_args == ["rollback"])
     general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
-    info("Обновляю Magnitude...")
-    run_cmd([magnitude.mag_bin(), "update"], capture=False)
-
+    if _args:
+        raise ValueError("ryo update [self|rollback]")
+    jobs = [[magnitude.mag_bin(), "update"]]
     fh_bin = find_bin("freehand")
     if fh_bin:
-        info("Обновляю Microsoft FreeHand...")
-        run_cmd([fh_bin, "update"], capture=False)
-        if systemd.is_active(SVC_FREEHAND):
+        jobs.append([fh_bin, "update"])
+    comfy = Path(str(general.get("comfyui_dir", "~/.local/share/comfyui"))).expanduser()
+    for folder in (comfy, comfy / "custom_nodes" / "ComfyUI-Manager"):
+        if (folder / ".git").is_dir():
+            jobs.append(["git", "-C", str(folder), "pull", "--ff-only"])
+    copy_id = maintenance.snapshot()
+    info(f"Копия настроек: {copy_id}")
+    for job in jobs:
+        info("Обновление: " + " ".join(job))
+        result = run_cmd(job, capture=False)
+        if result.returncode:
+            err(f"Обновление прервано. Восстановление настроек: ryo backup restore {copy_id} --yes")
+            return result.returncode
+        if job[0] == fh_bin and systemd.is_active(SVC_FREEHAND):
             systemd.restart(SVC_FREEHAND)
-
-    comfy_dir = Path(str(general.get("comfyui_dir", "~/.local/share/comfyui"))).expanduser()
-    if (comfy_dir / ".git").is_dir():
-        info("Обновляю ComfyUI...")
-        run_cmd(["git", "-C", str(comfy_dir), "pull", "--ff-only"], capture=False)
-        mgr = comfy_dir / "custom_nodes" / "ComfyUI-Manager"
-        if (mgr / ".git").is_dir():
-            run_cmd(["git", "-C", str(mgr), "pull", "--ff-only"], capture=False)
     ok("Обновление завершено.")
     return 0
 
@@ -1268,7 +1283,7 @@ def cmd_guard(_cfg: dict[str, Any], args: list[str]) -> int:
         if reason:
             print(f"[BLOCKED] {reason}", file=sys.stderr)
             return 1
-        print("[ALLOWED]")
+        print("[CONFIRM]" if guard.needs_confirmation(cmd) else "[ALLOWED]")
         return 0
     if args and args[0] == "edit":
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "nano"
@@ -1324,6 +1339,8 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
     def add(name: str, passed: bool | None, detail: str) -> None:
         checks.append({"check": name, "ok": passed, "detail": detail})
 
+    if "--deep" in args:
+        maintenance.deep_checks(cfg, add)
     add("presets_file", cfg_error is None, str(presets_file()) if cfg_error is None else cfg_error)
 
     gpu = magnitude.query_nvidia()
@@ -1428,6 +1445,13 @@ def print_help() -> None:
 (Magnitude + Microsoft FreeHand Web + ComfyUI)
 
 {C_BOLD}Основные команды:{C_RESET}
+  ryo dashboard [--once]       Панель ресурсов и сервисов
+  ryo settings                 Настройки модели и защиты
+  ryo mode [режим]             eco, balanced, coding, deep, gaming, image
+  ryo models search <запрос>   Поиск GGUF на Hugging Face
+  ryo models verify            Заголовки и части GGUF
+  ryo backup create|list|restore ID --yes  Копии настроек
+  ryo doctor --deep [--json]   Расширенная диагностика
   ryo                          Открыть FreeHand Web + загрузить модель (если спит)
   ryo --no-model               Открыть FreeHand Web без автозагрузки модели
   ryo freehand security [low|medium|high]  Показать или сменить уровень защиты
@@ -1453,6 +1477,7 @@ def print_help() -> None:
   ryo guard [test "<cmd>"|edit] Проверка/редактирование фильтра безопасности
   ryo logs [magnitude|freehand|comfy|audit]
   ryo restart [all|mag|fh]     Перезапустить фоновые сервисы
+  ryo update self|rollback     Обновить ryo из main или вернуть предыдущую версию
   ryo update                   Обновить Magnitude, FreeHand и ComfyUI
   ryo doctor [--json]          Полная диагностика стека (работает даже без presets.toml)
 """
@@ -1484,12 +1509,21 @@ def _main_impl(argv: list[str] | None = None) -> int:
         cfg, _ = load_config_safe()
         return cmd_audit(cfg, args[1:])
 
+    if args and args[0] == "update" and args[1:] in (["self"], ["rollback"]):
+        return cmd_update({}, args[1:])
+    if args and args[0] == "backup":
+        with freehand.config_lock():
+            return maintenance.backup(args[1:])
+    if args and args[0] == "dashboard":
+        return panel.dashboard(load_config_safe()[0], args[1:])
     cfg = load_config()
     if not args or args[0] in ("web", "--tab", "--no-open", "--no-model"):
         return cmd_open(cfg, args)
 
     cmd, rest = args[0], args[1:]
     dispatch = {
+        "mode": panel.mode,
+        "settings": panel.settings,
         "menu": _cmd_menu_guarded,
         "freehand": cmd_freehand,
         "fh": cmd_freehand,
@@ -1521,7 +1555,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Console entrypoint: Ctrl-C anywhere exits cleanly (130) without a traceback."""
     try:
-        return _main_impl(argv)
+        args = sys.argv[1:] if argv is None else argv
+        result = _main_impl(args)
+        if args and args[0] in {"backup", "mode", "settings", "update", "set", "preset", "models", "pull"}:
+            maintenance.log_event(args[0], result)
+        return result
+    except (OSError, ValueError, EOFError) as exc:
+        err(str(exc))
+        return 1
     except KeyboardInterrupt:
         print()
         warn("Прервано пользователем (Ctrl-C). Фоновые задачи — например, скачивание модели в Magnitude — продолжаются.")

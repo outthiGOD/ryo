@@ -3,6 +3,7 @@
 _ryo() {
   local -a commands
   commands=(
+    'dashboard:Панель управления' 'settings:Настройки' 'mode:Режим работы' 'backup:Копии настроек'
     'web:Открыть FreeHand Web'
     'menu:Интерактивное меню управления (fzf / wofi)'
     'freehand:Управление FreeHand отдельно от модели'
@@ -49,11 +50,11 @@ _ryo() {
         restart) _values 'service' all magnitude mag freehand fh ;;
         guard) _values 'action' test edit ;;
         status|st) _values 'flag' --json --waybar ;;
-        doctor) _values 'flag' --json ;;
+        doctor) _values 'flag' --deep --json ;;
         audit) _values 'flag' --blocked -n --limit ;;
         menu) _values 'flag' --dmenu ;;
         freehand|fh) if [[ $words[2] == security ]]; then _values level low medium high; else _values 'action' open start stop restart use status security; fi ;;
-        models) _values 'action' list ls rm remove delete pull add info show load ;;
+        models) _values 'action' list search verify ls rm remove delete pull add info show load ;;
         web) _values 'flag' --tab --no-open --no-model ;;
       esac
       ;;

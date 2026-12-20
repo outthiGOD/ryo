@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from ryo import notify
-from ryo.config import audit_log_file, config_dir, extra_rules_file, security_level, state_dir
+from ryo.config import audit_log_file, config_dir, extra_rules_file, run_cmd, security_level, state_dir
 
 MAX_NESTING_DEPTH = 3
 
@@ -910,6 +910,25 @@ def _log_blocked(payload: dict, reason: str) -> None:
     )
 
 
+def needs_confirmation(command: str) -> bool:
+    # Conservative match includes wrappers, pipelines and shell strings.
+    return security_level() == "medium" and bool(
+        re.search(r"(?<![\w-])(?:sudo|sudoedit|doas|pkexec|rm|shred|truncate)(?![\w-])", command)
+    )
+
+
+def confirm_once(command: str, cwd: str) -> bool:
+    if len(command) + len(cwd) > 800 or not (command + cwd).isprintable():
+        return False
+    result = run_cmd([
+        "/usr/bin/zenity", "--question", "--default-cancel", "--no-markup",
+        "--timeout=30", "--width=560", "--title=FreeHand · ryo-guard",
+        "--ok-label=Разрешить один раз", "--cancel-label=Запретить",
+        f"--text=Разрешить выполнение команды?\n\nКаталог: {cwd}\n\n{command}",
+    ], timeout=35)
+    return result.returncode == 0
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         args = sys.argv[1:] if argv is None else argv
@@ -919,7 +938,7 @@ def main(argv: list[str] | None = None) -> int:
             if reason:
                 print(f"[BLOCKED] {reason}", file=sys.stderr)
                 return 1
-            print("[ALLOWED]")
+            print("[CONFIRM]" if needs_confirmation(cmd) else "[ALLOWED]")
             return 0
 
         raw = sys.stdin.read()
@@ -933,6 +952,8 @@ def main(argv: list[str] | None = None) -> int:
         command = str(payload.get("command", ""))
         cwd = str(payload.get("cwd") or os.getcwd())
         reason = check_command(command, cwd=cwd)
+        if not reason and needs_confirmation(command) and not confirm_once(command, cwd):
+            reason = "Нет подтверждения пользователя. Проверь Zenity и доступ к графической сессии."
         if reason:
             _log_blocked(payload, reason)
             notify.send("ryo-guard заблокировал команду", f"{command[:120]}\n{reason}", urgency="critical")

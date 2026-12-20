@@ -1,7 +1,7 @@
 # Fish completions for ryo
 complete -c ryo -f
 
-set -l ryo_cmds web menu freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help
+set -l ryo_cmds web menu dashboard settings mode backup freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help
 
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a web     -d "Открыть FreeHand Web"
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a menu    -d "Интерактивное меню управления"
@@ -36,10 +36,14 @@ complete -c ryo -n "__fish_seen_subcommand_from logs"            -a "magnitude m
 complete -c ryo -n "__fish_seen_subcommand_from restart"         -a "all magnitude mag freehand fh"
 complete -c ryo -n "__fish_seen_subcommand_from guard"           -a "test edit"
 complete -c ryo -n "__fish_seen_subcommand_from status st"       -a "--json --waybar"
-complete -c ryo -n "__fish_seen_subcommand_from doctor"          -a "--json"
+complete -c ryo -n "__fish_seen_subcommand_from doctor"          -a "--json --deep"
 complete -c ryo -n "__fish_seen_subcommand_from audit"           -a "--blocked -n --limit"
 complete -c ryo -n "__fish_seen_subcommand_from menu"            -a "--dmenu"
 complete -c ryo -n "__fish_seen_subcommand_from freehand fh"     -a "open start stop restart use status security"
-complete -c ryo -n "__fish_seen_subcommand_from models"          -a "list ls rm remove delete pull add info show load"
+complete -c ryo -n "__fish_seen_subcommand_from models"          -a "list search verify ls rm remove delete pull add info show load"
 complete -c ryo -n "__fish_seen_subcommand_from web"             -a "--tab --no-open --no-model"
 complete -c ryo -n "__fish_seen_subcommand_from security" -a "low medium high"
+complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a "dashboard settings mode backup"
+complete -c ryo -n "__fish_seen_subcommand_from mode" -a "eco balanced coding deep gaming image"
+complete -c ryo -n "__fish_seen_subcommand_from backup" -a "create list restore"
+complete -c ryo -n "__fish_seen_subcommand_from update" -a "self rollback"

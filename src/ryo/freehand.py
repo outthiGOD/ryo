@@ -430,7 +430,7 @@ def sync_preset(
             val = hooks.get(ev)
             if isinstance(val, list):
                 hooks[ev] = [it for it in val if not _is_ryo_hook(it, old_m)]
-        _merge_hook(hooks, "pre_bash", "ryo-guard", {"command": _hook_cmd("ryo-guard", "ryo.guard"), "timeout_s": 5})
+        _merge_hook(hooks, "pre_bash", "ryo-guard", {"command": _hook_cmd("ryo-guard", "ryo.guard"), "timeout_s": 45})
         _merge_hook(hooks, "post_bash", "ryo-audit", {"command": _hook_cmd("ryo-audit", "ryo.audit"), "timeout_s": 5})
         fh_cfg["hooks"] = hooks
 

@@ -76,7 +76,7 @@ fi
 # -----------------------------------------------------------------------------
 step "2/10 Проверка системных пакетов (pacman) и uv"
 NEED_PKGS=()
-for pkg in curl git python fzf xdg-utils openssl libnotify; do
+for pkg in curl git python fzf xdg-utils openssl libnotify zenity; do
   pacman -Qi "$pkg" >/dev/null 2>&1 || NEED_PKGS+=("$pkg")
 done
 if (( ${#NEED_PKGS[@]} > 0 )); then

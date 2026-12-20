@@ -5,7 +5,7 @@ _ryo_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    cmds="web menu freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
+    cmds="web menu dashboard settings mode backup freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds" -- "$cur") )
@@ -44,8 +44,12 @@ _ryo_completions() {
         status|st)
             COMPREPLY=( $(compgen -W "--json --waybar" -- "$cur") )
             ;;
+        dashboard) COMPREPLY=( $(compgen -W "--once" -- "$cur") ) ;;
+        mode) COMPREPLY=( $(compgen -W "eco balanced coding deep gaming image" -- "$cur") ) ;;
+        backup) COMPREPLY=( $(compgen -W "create list restore" -- "$cur") ) ;;
+        update) COMPREPLY=( $(compgen -W "self rollback" -- "$cur") ) ;;
         doctor)
-            COMPREPLY=( $(compgen -W "--json" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--json --deep" -- "$cur") )
             ;;
         audit)
             COMPREPLY=( $(compgen -W "--blocked -n --limit" -- "$cur") )
@@ -58,7 +62,7 @@ _ryo_completions() {
             COMPREPLY=( $(compgen -W "open start stop restart use status security" -- "$cur") )
             ;;
         models)
-            COMPREPLY=( $(compgen -W "list ls rm remove delete pull add info show load --yes --dmenu" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list search verify ls rm remove delete pull add info show load --yes --dmenu" -- "$cur") )
             ;;
         web)
             COMPREPLY=( $(compgen -W "--tab --no-open --no-model" -- "$cur") )
