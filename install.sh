@@ -143,6 +143,7 @@ install -m 644 "$SCRIPT_DIR/README.md"      "$APP_DIR/README.md"
 
 # Единственный механизм установки entrypoints из pyproject.toml
 uv tool install --force --python python3 "$APP_DIR"
+ryo fh addons sync
 
 if [[ ! -f "$HOME/.config/ryo/presets.toml" ]]; then
   install -m 644 "$SCRIPT_DIR/config/presets.toml" "$HOME/.config/ryo/presets.toml"

@@ -38,6 +38,8 @@ def main() -> int:
     if not freehand_bin:
         raise SystemExit("freehand binary not found in PATH or ~/.local/bin")
 
+    from ryo import addons
+    addons.ensure_defaults()
     ufile = freehand_url_file()
     ufile.unlink(missing_ok=True)
 

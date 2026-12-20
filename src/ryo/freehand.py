@@ -538,6 +538,8 @@ def use_connection(selector: str) -> tuple[bool, str]:
 
 
 def ensure_web_running(cfg: dict[str, Any]) -> str:
+    from . import addons
+    addons.ensure_defaults()
     port = int(cfg.get("general", {}).get("freehand_port", 8123))
     if not systemd.is_active(SVC_FREEHAND):
         info("Запускаю FreeHand Web...")

@@ -39,7 +39,7 @@ complete -c ryo -n "__fish_seen_subcommand_from status st"       -a "--json --wa
 complete -c ryo -n "__fish_seen_subcommand_from doctor"          -a "--json --deep"
 complete -c ryo -n "__fish_seen_subcommand_from audit"           -a "--blocked -n --limit"
 complete -c ryo -n "__fish_seen_subcommand_from menu"            -a "--dmenu"
-complete -c ryo -n "__fish_seen_subcommand_from freehand fh"     -a "open start stop restart use status security"
+complete -c ryo -n "__fish_seen_subcommand_from freehand fh"     -a "open start stop restart use status security addons"
 complete -c ryo -n "__fish_seen_subcommand_from models"          -a "list search verify ls rm remove delete pull add info show load"
 complete -c ryo -n "__fish_seen_subcommand_from web"             -a "--tab --no-open --no-model"
 complete -c ryo -n "__fish_seen_subcommand_from security" -a "low medium high"
@@ -47,3 +47,4 @@ complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a "dashboard set
 complete -c ryo -n "__fish_seen_subcommand_from mode" -a "eco balanced coding deep gaming image"
 complete -c ryo -n "__fish_seen_subcommand_from backup" -a "create list restore"
 complete -c ryo -n "__fish_seen_subcommand_from update" -a "self rollback"
+complete -c ryo -n "__fish_seen_subcommand_from addons" -a "list install remove sync"

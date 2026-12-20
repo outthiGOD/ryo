@@ -368,6 +368,9 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
     """
     general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     action = args[0] if args else "open"
+    if action == "addons":
+        from . import addons
+        return addons.command(args[1:])
     if action == "security":
         if len(args) > 2 or (len(args) == 2 and args[1] not in SECURITY_LEVELS):
             err("Используй: ryo fh security [low|medium|high]")
@@ -447,7 +450,7 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
             open_url(url, app_mode=app_mode)
         return 0
 
-    err(f"Неизвестное действие: ryo freehand {action}. Доступные: open | start | stop | restart | use | status | security")
+    err(f"Неизвестное действие: ryo freehand {action}. Доступные: open | start | stop | restart | use | status | security | addons")
     return 1
 
 
@@ -1454,6 +1457,7 @@ def print_help() -> None:
   ryo doctor --deep [--json]   Расширенная диагностика
   ryo                          Открыть FreeHand Web + загрузить модель (если спит)
   ryo --no-model               Открыть FreeHand Web без автозагрузки модели
+  ryo fh addons [list|sync|install|remove] [имя]  Навыки и MCP FreeHand
   ryo freehand security [low|medium|high]  Показать или сменить уровень защиты
   ryo freehand [open|start|stop|restart|use|status]
                                Управление FreeHand отдельно от модели
@@ -1494,7 +1498,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     # `doctor` and `status` and `guard` work even when presets.toml is missing or broken
-    if len(args) >= 2 and args[0] in ("freehand", "fh") and args[1] == "security":
+    if len(args) >= 2 and args[0] in ("freehand", "fh") and args[1] in ("security", "addons"):
         return cmd_freehand({}, args[1:])
     if args and args[0] == "doctor":
         cfg, cfg_error = load_config_safe()

@@ -20,6 +20,14 @@ ask() {
   [[ "${ans,,}" == "y" ]]
 }
 
+if command -v ryo >/dev/null 2>&1 && [[ -f "$HOME/.config/ryo/freehand-addons.json" ]]; then
+  if ryo fh addons remove; then
+    rm -f "$HOME/.config/ryo/freehand-addons.json"
+  else
+    echo "Проверь оставшиеся дополнения FreeHand вручную." >&2
+  fi
+fi
+
 echo "==> Очистка хуков ryo из ~/.freehand/config.json и блока ryo из AGENTS.md..."
 python3 - <<'PY'
 import json, os, re

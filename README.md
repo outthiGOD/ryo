@@ -8,6 +8,59 @@
 - **Microsoft FreeHand Web** (`127.0.0.1:8123`) — единый интерфейс для чата и системного агента с **Auto-Compaction**, точечной политикой **`sudo`**, токен-фильтром **`pre_bash` (`ryo-guard`)**, журналом аудита **`ryo-audit` (`0600`)** и уведомлениями (`notify-send`).
 - **ComfyUI + ComfyUI-Manager** (`127.0.0.1:8188`) — изолированное `uv`-окружение (Python 3.12 + PyTorch CUDA 12.8 под Blackwell `sm_120`) с **автоматическим арбитражем 12 GB VRAM**.
 
+## FreeHand в 1.6.0
+
+При установке `install.sh` подключает девять навыков и три MCP-сервера. Они доступны в новых сессиях FreeHand. При обновлении с 1.5 через `ryo update self` набор установится при следующем запуске FreeHand через ryo или его systemd-обёртку. Чтобы применить изменения сразу без перезапуска сервиса, выполни `ryo fh addons sync` и открой новую сессию.
+
+### Навыки
+
+Используй `/skills` для просмотра. Вызывай по имени, например `/ryo-debug При запуске ComfyUI пропал GPU`. FreeHand также может выбрать навык по описанию задачи.
+
+| Команда | Задача |
+|---|---|
+| `/ryo-debug` | Воспроизвести сбой и найти причину |
+| `/ryo-tdd` | Написать тест, показать падение, исправить и проверить |
+| `/ryo-review` | Проверить текущие изменения Git на регрессии |
+| `/ryo-feedback` | Подтвердить или опровергнуть замечания из ревью |
+| `/ryo-verify` | Сверить требования с результатами проверок |
+| `/ryo-docs` | Проверить API по документации нужной версии |
+| `/ryo-linux` | Разобрать проблемы systemd, Wayland и Arch Linux |
+| `/ryo-gpu` | Сравнить потребление памяти, скорость и качество модели |
+| `/ryo-comfy` | Найти ошибку workflow, узла ComfyUI или CUDA |
+
+### MCP и конфиденциальность
+
+Локальные инструменты запускаются по запросу, без фоновых портов и Node.js. У них фиксированный набор команд без пользовательских аргументов.
+
+- **ryo-system** показывает GPU, память, диск и состояния трёх служб. Не передаёт URL авторизации FreeHand.
+- **ryo-git** показывает статус, статистику изменений и восемь последних коммитов. Используй в доверенном репозитории. Имена файлов и заголовки коммитов попадают в контекст выбранной модели.
+- **Context7** обращается к внешнему серверу `https://mcp.context7.com/mcp` при вызове. Установка только регистрирует URL. Запросы к серверу передают ему аргументы инструмента. Не используй секреты и частный код в запросах. Для работы без этого сервиса отключи его до начала сессии. Возможны ограничения запросов без ключа.
+
+FreeHand вызывает MCP через shell. На высоком уровне ryo-guard блокирует эти вызовы и чтение навыков через shell. Установка дополнений не меняет уровень защиты. Доступность проверена с freehand-ai 0.1.6.
+
+```bash
+ryo fh addons list                 # что установлено
+ryo fh addons remove context7      # оставить только локальные серверы набора
+ryo fh addons install context7     # снова включить Context7
+ryo fh addons sync                 # применить набор, сохранив отключения
+ryo fh addons remove               # убрать все дополнения ryo
+ryo fh addons install              # включить весь набор
+freehand skills
+freehand mcp
+freehand mcp call ryo-system resources '{}'
+```
+
+Навыки находятся в `~/.freehand/skills/ryo-*/SKILL.md`, серверы в `mcp_servers` файла `~/.freehand/config.json`. Состояние установки и контрольные суммы хранятся в `~/.config/ryo/freehand-addons.json`. Существующие одноимённые записи и изменённые пользователем файлы сохраняются. Перед откатом на 1.5 убери набор через `ryo fh addons remove`, поскольку в 1.5 нет модуля локальных серверов.
+
+### Источники и критерии отбора
+
+Набор ориентирован на локальную разработку и диагностику Ryoku. Приоритет получили навыки с чётким назначением и инструменты без постоянных фоновых процессов. Сторонние команды и скрипты из сборников не загружаются при установке.
+
+- [Microsoft FreeHand](https://github.com/microsoft/FreeHand/blob/0b9b45f1f6372a1185579267121277062284df08/docs/usage.md#skills) и [Context7](https://github.com/upstash/context7) — форматы и подключение.
+- [obra/superpowers](https://github.com/obra/superpowers/tree/522986dabe61efd8bee711a6ffe30df679cf6195/skills) — сокращённые русские адаптации systematic-debugging, test-driven-development, verification-before-completion и receiving-code-review. [Лицензия MIT](src/ryo/skills/LICENSE-superpowers.txt) включена в пакет.
+- Хабр — [проектирование навыков](https://habr.com/ru/articles/1011524/) и [TDD с проверкой замечаний ревью](https://habr.com/ru/articles/1117546/).
+- Reddit, r/LocalLLaMA — [квантизация GGUF](https://www.reddit.com/r/LocalLLaMA/comments/1jk0qjs/) и [сравнение движков](https://www.reddit.com/r/LocalLLaMA/comments/1pq2ry0/). Для ryo-gpu использованы пересказы обсуждений из [архива AI News](https://github.com/smol-ai/ainews-web-2025/tree/main/public/frozen-issues).
+
 ## Новое в 1.5.0
 
 | Команда | Действие |

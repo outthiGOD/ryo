@@ -57,9 +57,10 @@ _ryo_completions() {
         menu)
             COMPREPLY=( $(compgen -W "--dmenu" -- "$cur") )
             ;;
+        addons) COMPREPLY=( $(compgen -W "list install remove sync" -- "$cur") ) ;;
         security) COMPREPLY=( $(compgen -W "low medium high" -- "$cur") ) ;;
         freehand|fh)
-            COMPREPLY=( $(compgen -W "open start stop restart use status security" -- "$cur") )
+            COMPREPLY=( $(compgen -W "open start stop restart use status security addons" -- "$cur") )
             ;;
         models)
             COMPREPLY=( $(compgen -W "list search verify ls rm remove delete pull add info show load --yes --dmenu" -- "$cur") )

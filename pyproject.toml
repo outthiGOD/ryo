@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ryo"
-version = "1.5.0"
+version = "1.6.0"
 description = "Local AI workstation orchestrator for Ryoku Linux (Magnitude + Microsoft FreeHand Web + ComfyUI)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -23,3 +23,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+ryo = ["skills/*.md", "skills/LICENSE-superpowers.txt"]
