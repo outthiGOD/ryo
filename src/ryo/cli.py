@@ -630,6 +630,29 @@ def cmd_models(cfg: dict[str, Any], args: list[str]) -> int:
     return 1
 
 
+def launch_menu(flags: list[str]) -> int:
+    if (any(arg not in ("--plain", "--dmenu", "--tab") for arg in flags)
+            or {"--plain", "--dmenu"}.issubset(flags)):
+        raise ValueError("ryo menu [--plain|--dmenu] [--tab]")
+    interactive = (sys.stdin.isatty() and sys.stdout.isatty()
+                   and os.environ.get("TERM", "dumb") != "dumb"
+                   and (sys.stdout.encoding or "").lower().replace("-", "") == "utf8")
+    if interactive and not {"--plain", "--dmenu"}.intersection(flags):
+        try:
+            import curses
+            from . import tui
+        except ImportError:
+            pass
+        else:
+            try:
+                curses.setupterm()
+            except curses.error:
+                pass
+            else:
+                return curses.wrapper(tui.run, flags)
+    return _cmd_menu_guarded(load_config(), flags)
+
+
 def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
     """Интерактивное меню управления стеком (fzf в терминале или wofi/fuzzel/rofi по хоткею)."""
     use_dmenu = "--dmenu" in args or not sys.stdin.isatty()
@@ -1546,7 +1569,8 @@ def print_help() -> None:
                                Управление FreeHand отдельно от модели
                                (open/start — без загрузки модели; stop — закрыть только FreeHand;
                                use local|chatgpt — дефолтное подключение для новых бесед)
-  ryo menu [--dmenu]           Быстрое меню управления (fzf или wofi/rofi/fuzzel)
+  ryo menu                     Консольное меню с поиском и показателями системы
+  ryo menu --plain | --dmenu   Простой список или графический лаунчер
   ryo models [list|rm|pull|info|load]
                                Управление моделями: список с размерами, удаление
                                (ryo models rm [id] [--yes]), скачивание, инфо
@@ -1614,6 +1638,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return maintenance.backup(args[1:])
     if args and args[0] == "dashboard":
         return panel.dashboard(load_config_safe()[0], args[1:])
+    if args and args[0] == "menu":
+        return launch_menu(args[1:])
     cfg = load_config()
     if not args or args[0] in ("web", "--tab", "--no-open", "--no-model"):
         return cmd_open(cfg, args)
@@ -1622,7 +1648,6 @@ def _main_impl(argv: list[str] | None = None) -> int:
     dispatch = {
         "mode": panel.mode,
         "settings": panel.settings,
-        "menu": _cmd_menu_guarded,
         "freehand": cmd_freehand,
         "fh": cmd_freehand,
         "models": cmd_models,

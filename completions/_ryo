@@ -7,7 +7,7 @@ _ryo() {
     'engine:Движки Magnitude и Basalt'
     'dashboard:Панель управления' 'settings:Настройки' 'mode:Режим работы' 'backup:Копии настроек'
     'web:Открыть FreeHand Web'
-    'menu:Интерактивное меню управления (fzf / wofi)'
+    'menu:Интерактивное меню управления'
     'freehand:Управление FreeHand отдельно от модели'
     'fh:Алиас freehand'
     'models:Управление моделями (список / удаление / скачивание)'
@@ -55,7 +55,7 @@ _ryo() {
         status|st) _values 'flag' --json --waybar ;;
         doctor) _values 'flag' --deep --json ;;
         audit) _values 'flag' --blocked -n --limit ;;
-        menu) _values 'flag' --dmenu ;;
+        menu) _values 'flag' --plain --dmenu --tab ;;
         freehand|fh) if [[ $words[2] == security ]]; then _values level low medium high; elif [[ $words[2] == addons ]]; then _values action list install remove sync; else _values 'action' open start stop restart use status security addons; fi ;;
         models) _values 'action' list search verify ls rm remove delete pull add info show load ;;
         web) _values 'flag' --tab --no-open --no-model ;;

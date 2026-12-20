@@ -62,7 +62,7 @@ _ryo_completions() {
             COMPREPLY=( $(compgen -W "--blocked -n --limit" -- "$cur") )
             ;;
         menu)
-            COMPREPLY=( $(compgen -W "--dmenu" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--plain --dmenu --tab" -- "$cur") )
             ;;
         addons) COMPREPLY=( $(compgen -W "list install remove sync" -- "$cur") ) ;;
         security) COMPREPLY=( $(compgen -W "low medium high" -- "$cur") ) ;;
