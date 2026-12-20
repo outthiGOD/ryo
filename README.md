@@ -147,8 +147,15 @@ cd ryo
 ./install.sh
 ```
 
-Опциональные флаги:
-- `./install.sh --skip-model` — установить стек без скачивания 31.1 GB модели (скачаешь позже через `ryo pull`).
+По умолчанию установщик не скачивает Qwen4 (31,1 ГБ). Уже установленные модели сохраняются. Чтобы скачать модель позже, выполни
+
+```bash
+ryo pull AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S
+ryo preset agent
+```
+
+- `./install.sh --with-model` — скачать Qwen4 во время установки.
+- `./install.sh --skip-model` — прежний флаг для совместимости с существующими скриптами.
 - `./install.sh --skip-comfy` — пропустить установку ComfyUI.
 - `./install.sh --skip-sudoers` — не создавать `/etc/sudoers.d/90-ryo`.
 - `./install.sh --full-sudo` — выдать `NOPASSWD: ALL` вместо точечного allowlist.

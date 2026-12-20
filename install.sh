@@ -4,8 +4,9 @@
 # Стек: Magnitude + Microsoft FreeHand Web (с pre_bash guard) + ComfyUI
 #
 # Использование:
-#   ./install.sh                  # полная установка (стек + Qwen4 + ComfyUI)
-#   ./install.sh --skip-model     # без скачивания 31 GB модели (скачаешь позже через `ryo pull`)
+#   ./install.sh                  # установка без скачивания модели
+#   ./install.sh --with-model     # также скачать Qwen4 (31.1 GB)
+#   ./install.sh --skip-model     # без модели (по умолчанию)
 #   ./install.sh --skip-comfy     # без установки ComfyUI
 #   ./install.sh --skip-sudoers   # не создавать /etc/sudoers.d/90-ryo
 #   ./install.sh --full-sudo      # выдать NOPASSWD: ALL вместо точечного списка (на свой риск)
@@ -14,7 +15,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-SKIP_MODEL=0
+EXPLICIT_SKIP=0
+WITH_MODEL=0
 SKIP_COMFY=0
 SKIP_SUDOERS=0
 FULL_SUDO=0
@@ -22,7 +24,8 @@ MODEL_REF="AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S"
 
 for arg in "$@"; do
   case "$arg" in
-    --skip-model)   SKIP_MODEL=1 ;;
+    --with-model)   WITH_MODEL=1 ;;
+    --skip-model)   EXPLICIT_SKIP=1 ;;
     --skip-comfy)   SKIP_COMFY=1 ;;
     --skip-sudoers) SKIP_SUDOERS=1 ;;
     --full-sudo)    FULL_SUDO=1 ;;
@@ -36,6 +39,11 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if (( WITH_MODEL && EXPLICIT_SKIP )); then
+  echo "Флаги --with-model и --skip-model несовместимы." >&2
+  exit 1
+fi
 
 if [[ "$(id -u)" -eq 0 ]]; then
   echo "Ошибка: запускай install.sh от обычного пользователя (не через sudo)." >&2
@@ -333,10 +341,10 @@ ok "magnitude.service и ryo-freehand.service активны в фоне"
 # 10. Проверка ресурсов и скачивание Qwen4-35B-A3B-Uncensored (AD-IQ3_S, 31.1 GB)
 # -----------------------------------------------------------------------------
 step "10/10 Модель Qwen4-35B-A3B-Uncensored (AD-IQ3_S, 31.1 GB)"
-if (( SKIP_MODEL == 1 )); then
-  warn "Скачивание модели пропущено (--skip-model). Позже выполни:"
-  warn "  ryo pull $MODEL_REF"
-  warn "  ryo preset agent"
+if (( ! WITH_MODEL )); then
+  ok "Модель не скачивалась. При необходимости выполни:"
+  echo "  ryo pull $MODEL_REF"
+  echo "  ryo preset agent"
 else
   FREE_GB="$(python3 -c 'import shutil, pathlib; print(int(shutil.disk_usage(pathlib.Path.home()).free / (1024**3)))')"
   if (( FREE_GB < 38 )); then
@@ -344,10 +352,10 @@ else
     read -r -p "Всё равно продолжить скачивание? [y/N]: " ans
     if [[ "${ans,,}" != "y" ]]; then
       warn "Пропущено. Освободи место и выполни: ryo pull $MODEL_REF && ryo preset agent"
-      SKIP_MODEL=1
+      WITH_MODEL=0
     fi
   fi
-  if (( SKIP_MODEL == 0 )); then
+  if (( WITH_MODEL )); then
     ryo pull "$MODEL_REF"
     ryo preset agent
   fi
