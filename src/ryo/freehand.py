@@ -17,7 +17,7 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
-from ryo import systemd
+from ryo import basalt, systemd
 from ryo.config import (
     SVC_FREEHAND,
     find_bin,
@@ -82,11 +82,11 @@ def _is_ryo_connection(conf: Any, ryo_base: str) -> bool:
     if conf.get("provider") != "openai-chat":
         return False
     base = str(conf.get("api_base") or "").rstrip("/")
-    return (not base) or base == ryo_base.rstrip("/")
+    return base == ryo_base.rstrip("/") or (not base and ryo_base != basalt.BASE)
 
 
 def _ensure_ryo_profile(fh_cfg: dict[str, Any], ryo_base: str) -> str:
-    """Find (or create) our dedicated 'ryo · Magnitude' connection profile; returns its id."""
+    """Find or create the profile for the selected local endpoint."""
     profiles = fh_cfg.get("connections")
     if not isinstance(profiles, dict):
         profiles = {}
@@ -95,13 +95,62 @@ def _ensure_ryo_profile(fh_cfg: dict[str, Any], ryo_base: str) -> str:
         conf = p.get("config") if isinstance(p, dict) else None
         if _is_ryo_connection(conf, ryo_base):
             return str(cid)
-    cid = "ryo-magnitude"
+    prefix = "ryo-basalt" if ryo_base == basalt.BASE else "ryo-magnitude"
+    cid = prefix
     n = 1
     while cid in profiles:
         n += 1
-        cid = f"ryo-magnitude-{n}"
-    profiles[cid] = {"name": RYO_CONNECTION_NAME, "config": {}}
+        cid = f"{prefix}-{n}"
+    profiles[cid] = {"name": "ryo · Basalt (local)" if ryo_base == basalt.BASE else RYO_CONNECTION_NAME, "config": {}}
     return cid
+
+
+def local_base(cfg):
+    return basalt.BASE if basalt.selected() else magnitude_endpoint(cfg)[2]
+
+
+def switch_engine(cfg, model):
+    """Select the new local profile only when the current default is local."""
+    base = local_base(cfg)
+    with config_lock():
+        data = read_config()
+        if "connections" in data and not isinstance(data["connections"], dict):
+            raise FreeHandConfigError("Некорректный список подключений FreeHand")
+        cid = _ensure_ryo_profile(data, base)
+        profiles = data["connections"]
+        active = data.get("active_connection")
+        previous = profiles.get(active, {})
+        old = previous.get("config", {}) if isinstance(previous, dict) else {}
+        is_local = any(_is_ryo_connection(old, url) for url in (basalt.BASE, magnitude_endpoint(cfg)[2]))
+        if not active and data.get("provider"):
+            is_local = any(_is_ryo_connection(data, url) for url in (basalt.BASE, magnitude_endpoint(cfg)[2]))
+        elif not active:
+            is_local = True
+        target = profiles[cid]["config"]
+        target.update(provider="openai-chat", api_base=base, auth="none")
+        if model:
+            target["model"] = model
+        else:
+            target.pop("model", None)
+        if base == basalt.BASE:
+            target["context_window"] = basalt.CONTEXT
+        if is_local:
+            for key in CONNECTION_KEYS:
+                data.pop(key, None)
+            data.update({k: target[k] for k in CONNECTION_KEYS if k in target})
+            data["active_connection"] = cid
+            _resize_compaction(data)
+        else:
+            info("Сохранено внешнее подключение FreeHand. Для локального выполни ryo fh use local.")
+        write_config(data)
+
+
+def _resize_compaction(data):
+    ctx = data.get("context_window")
+    if isinstance(ctx, int) and ctx >= 8192:
+        compaction = data.setdefault("compaction", {})
+        if isinstance(compaction, dict):
+            compaction.update(compute_compaction(ctx, enabled=compaction.get("enabled", True)))
 
 
 def connection_target(fh_cfg: dict[str, Any], ryo_base: str) -> tuple[dict[str, Any], str, bool]:
@@ -341,7 +390,7 @@ def is_configured_for_magnitude(cfg: dict[str, Any]) -> bool:
         fh_cfg = read_config()
     except FreeHandConfigError:
         return False
-    _, _, base = magnitude_endpoint(cfg)
+    base = local_base(cfg)
     return fh_cfg.get("provider") == "openai-chat" and str(fh_cfg.get("api_base", "")).rstrip("/") == base
 
 
@@ -359,7 +408,7 @@ def sync_preset(
         `compaction.model_overrides`, extra `request_extra` keys, and user `AGENTS.md` text
       - Applies `shell_environment_policy` to scrub `*KEY*/*SECRET*/*TOKEN*` by default
     """
-    _, _, base = magnitude_endpoint(cfg)
+    base = local_base(cfg)
     with config_lock():
         fh_cfg = read_config()
         target, cid, applied = connection_target(fh_cfg, base)
@@ -370,7 +419,7 @@ def sync_preset(
         if model_id:
             target["model"] = model_id
 
-        ctx_tokens = ctx_override
+        ctx_tokens = basalt.CONTEXT if base == basalt.BASE else ctx_override
         if ctx_tokens is None:
             try:
                 ctx_tokens = parse_context_tokens(preset.get("context"))
@@ -403,6 +452,8 @@ def sync_preset(
 
         effort = str(preset.get("reasoning_effort", "high"))
         apply_qwen4_effort(target, effort)
+        if base == basalt.BASE and effort in ("none", "off"):
+            req_extra["reasoning_effort"] = "none"
         finish_connection_update(fh_cfg, cid, applied)
 
         # Merge compaction preserving `model_overrides` and any extra user keys
@@ -452,7 +503,7 @@ def sync_preset(
 
 def update_context(ctx_tokens: int) -> dict[str, Any]:
     cfg0, _ = load_config_safe()
-    _, _, base = magnitude_endpoint(cfg0)
+    base = local_base(cfg0)
     with config_lock():
         fh_cfg = read_config()
         target, cid, applied = connection_target(fh_cfg, base)
@@ -497,11 +548,11 @@ def list_connections() -> list[dict[str, Any]]:
 def use_connection(selector: str) -> tuple[bool, str]:
     """
     Make a saved connection the default for NEW conversations (mirrors FreeHand's activate):
-      'local' / 'ryo' -> our Magnitude profile; 'chatgpt' / 'gpt' -> ChatGPT sign-in profile;
+      'local' / 'ryo' -> selected local profile; 'chatgpt' / 'gpt' -> ChatGPT sign-in profile;
       otherwise match by name/id substring.
     """
     cfg0, _ = load_config_safe()
-    _, _, base = magnitude_endpoint(cfg0)
+    base = local_base(cfg0)
     with config_lock():
         fh_cfg = read_config()
         profiles = fh_cfg.get("connections")
@@ -513,8 +564,10 @@ def use_connection(selector: str) -> tuple[bool, str]:
             conf = p.get("config") if isinstance(p, dict) else None
             conf = conf if isinstance(conf, dict) else {}
             name = str(p.get("name") or cid) if isinstance(p, dict) else str(cid)
-            if sel in ("local", "ryo", "qwen", "magnitude"):
-                return _is_ryo_connection(conf, base) or "ryo" in name.lower()
+            if sel in ("local", "ryo", "qwen"):
+                return _is_ryo_connection(conf, base)
+            if sel in ("basalt", "magnitude"):
+                return _is_ryo_connection(conf, basalt.BASE if sel == "basalt" else magnitude_endpoint(cfg0)[2])
             if sel in ("chatgpt", "gpt", "openai"):
                 return conf.get("auth") == "chatgpt" or conf.get("provider") == "openai-responses" \
                     or "chatgpt" in name.lower() or "gpt" in name.lower()
@@ -532,6 +585,7 @@ def use_connection(selector: str) -> tuple[bool, str]:
             fh_cfg.pop(k, None)
         fh_cfg.update({k: conf[k] for k in CONNECTION_KEYS if k in conf})
         fh_cfg["active_connection"] = cid
+        _resize_compaction(fh_cfg)
         write_config(fh_cfg)
         name = str(prof.get("name") or cid) if isinstance(prof, dict) else str(cid)
         return True, name

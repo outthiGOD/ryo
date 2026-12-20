@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sys
 
-from . import __version__, config, magnitude
+from . import __version__, basalt, config, magnitude
 
 
 def resources():
@@ -13,7 +13,7 @@ def resources():
 
 def services():
     result = {}
-    for unit in (config.SVC_MAGNITUDE, config.SVC_FREEHAND, config.SVC_COMFYUI):
+    for unit in (config.SVC_MAGNITUDE, basalt.UNIT, config.SVC_FREEHAND, config.SVC_COMFYUI):
         proc = config.run_cmd(["systemctl", "--user", "is-active", unit], timeout=3)
         result[unit] = proc.stdout.strip() or "unknown"
     return result
@@ -45,7 +45,7 @@ def history():
 TOOLS = {
     "ryo-system": {
         "resources": ("Local GPU, VRAM, available RAM and disk space.", resources),
-        "services": ("User service states for Magnitude, FreeHand and ComfyUI.", services),
+        "services": ("User service states for Magnitude, Basalt, FreeHand and ComfyUI.", services),
     },
     "ryo-git": {
         "status": ("Branch and working tree status in the current trusted repository.", status),

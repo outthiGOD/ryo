@@ -89,7 +89,7 @@ def meter(label, used, total, unit):
 
 def render(data, resources):
     gpu = data["gpu"] or {}
-    print("RYO  / ", data["version"], "  •  ", clean(data["preset"]), "  •  Защита:", data["security_level"])
+    print("RYO  / ", data["version"], data.get("engine", "magnitude"), "  •  ", clean(data["preset"]), "  •  Защита:", data["security_level"])
     print("─" * 54)
     print(clean(gpu.get("name", "GPU недоступен")), " ", gpu.get("temp_c") or "—", "°C")
     print(meter("VRAM", gpu.get("vram_used_mib"), gpu.get("vram_total_mib"), "MiB"))

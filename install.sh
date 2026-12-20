@@ -45,6 +45,11 @@ if (( WITH_MODEL && EXPLICIT_SKIP )); then
   exit 1
 fi
 
+if (( WITH_MODEL )) && [[ -f "$HOME/.config/ryo/basalt-selected" ]]; then
+  echo "Для --with-model сначала переключись на Magnitude: ryo engine use magnitude" >&2
+  exit 1
+fi
+
 if [[ "$(id -u)" -eq 0 ]]; then
   echo "Ошибка: запускай install.sh от обычного пользователя (не через sudo)." >&2
   exit 1
@@ -313,35 +318,41 @@ systemctl --user daemon-reload
 if command -v loginctl >/dev/null 2>&1; then
   loginctl enable-linger "$(whoami)" 2>/dev/null || warn "Не удалось включить lingering (`sudo loginctl enable-linger $(whoami)` для автозапуска до входа)"
 fi
-systemctl --user enable --now magnitude.service
-
-MAG_READY=0
-for _ in $(seq 1 60); do
-  if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:10100/health', timeout=0.6)" 2>/dev/null \
-     || python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 10100), 0.4); s.close()" 2>/dev/null; then
-    MAG_READY=1
-    break
-  fi
-  sleep 0.5
-done
-if (( MAG_READY == 0 )); then
-  warn "Magnitude не ответил за 30 секунд. Проверь логи: journalctl --user -u magnitude -n 40"
+if [[ -f "$HOME/.config/ryo/basalt-selected" ]]; then
+  ok "Выбран Basalt. Magnitude не запускается."
 else
-  magnitude memory set --vram-reserve 2G || warn "Не удалось применить vram-reserve (выполни позже: ryo set vram 2G)"
-fi
+  systemctl --user enable --now magnitude.service
 
+  MAG_READY=0
+  for _ in $(seq 1 60); do
+    if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:10100/health', timeout=0.6)" 2>/dev/null \
+       || python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 10100), 0.4); s.close()" 2>/dev/null; then
+      MAG_READY=1
+      break
+    fi
+    sleep 0.5
+  done
+  if (( MAG_READY == 0 )); then
+    warn "Magnitude не ответил за 30 секунд. Проверь логи: journalctl --user -u magnitude -n 40"
+  else
+    magnitude memory set --vram-reserve 2G || warn "Не удалось применить vram-reserve (выполни позже: ryo set vram 2G)"
+  fi
+
+fi
 ryo preset agent --no-load || true
 
 systemctl --user enable --now ryo-freehand.service
 systemctl --user disable ryo-comfyui.service >/dev/null 2>&1 || true
 
-ok "magnitude.service и ryo-freehand.service активны в фоне"
+ok "FreeHand настроен. Проверить локальный движок: ryo engine status"
 
 # -----------------------------------------------------------------------------
 # 10. Проверка ресурсов и скачивание Qwen4-35B-A3B-Uncensored (AD-IQ3_S, 31.1 GB)
 # -----------------------------------------------------------------------------
 step "10/10 Модель Qwen4-35B-A3B-Uncensored (AD-IQ3_S, 31.1 GB)"
-if (( ! WITH_MODEL )); then
+if [[ -f "$HOME/.config/ryo/basalt-selected" ]]; then
+  ok "Сохранён выбор Basalt. Модели не скачивались."
+elif (( ! WITH_MODEL )); then
   ok "Модель не скачивалась. При необходимости выполни:"
   echo "  ryo pull $MODEL_REF"
   echo "  ryo preset agent"

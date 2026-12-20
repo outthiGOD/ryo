@@ -1,14 +1,12 @@
-"""Local TTFT & decode speed benchmark against Magnitude's OpenAI-compatible API."""
+"""Comparable streaming measurements for OpenAI-compatible local engines."""
 from __future__ import annotations
 
 import json
+import threading
 import time
-import urllib.error
 import urllib.request
-from typing import Any
 
-from ryo import magnitude
-from ryo.config import C_BOLD, C_DIM, C_GREEN, C_RESET, err, info, load_state, magnitude_endpoint, ok
+from ryo import basalt, config, magnitude
 
 BENCH_PROMPT = (
     "Explain in clear technical detail how Linux systemd user units, cgroups v2, "
@@ -16,100 +14,96 @@ BENCH_PROMPT = (
 )
 
 
-def run_benchmark(cfg: dict[str, Any], model_hint: str | None = None) -> int:
-    magnitude.ensure_running(cfg)
-    state = load_state()
-    model_id = magnitude.resolve_model_id(cfg, model_hint or state.get("active_model"))
-    if not model_id:
-        err("Нет доступных моделей в Magnitude. Сначала скачай модель через `ryo pull`.")
-        return 1
-
-    _, _, base = magnitude_endpoint(cfg)
-    url = f"{base}/chat/completions"
+def measure(base, model_id, effort, limit=256):
     payload = {
         "model": model_id,
         "messages": [{"role": "user", "content": BENCH_PROMPT}],
-        "max_tokens": 256,
-        "temperature": 0.2,
-        "stream": True,
-        "stream_options": {"include_usage": True},
-        "reasoning_effort": "off",
+        "max_tokens": limit, "temperature": 0.2, "stream": True,
+        "stream_options": {"include_usage": True}, "reasoning_effort": effort,
     }
-    info(f"Бенчмарк модели {C_BOLD}{model_id}{C_RESET} (до 256 токенов, streaming, 1 прогон)...")
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    req = urllib.request.Request(f"{base}/chat/completions", data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
+    first = tokens = None
+    finished = False
+    start = time.perf_counter()
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        for raw in resp:
+            line = raw.decode("utf-8").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                finished = True
+                break
+            obj = json.loads(data)
+            if not isinstance(obj, dict) or obj.get("error"):
+                raise ValueError(f"{model_id}: ошибка в потоке генерации")
+            usage = obj.get("usage") or {}
+            if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), int):
+                tokens = usage["completion_tokens"]
+            for choice in obj.get("choices") or []:
+                delta = choice.get("delta") or {}
+                if first is None and (delta.get("content") or delta.get("reasoning_content")):
+                    first = time.perf_counter()
+                if choice.get("finish_reason"):
+                    finished = True
+    end = time.perf_counter()
+    if not finished or first is None:
+        raise ValueError(f"{model_id}: поток прерван или ответ пуст")
+    speed = (tokens - 1) / (end - first) if tokens and tokens > 1 and end > first else None
+    return {"ttft": first - start, "seconds": end - start, "tokens": tokens, "tps": speed}
 
-    t0 = time.perf_counter()
-    first_token_at: float | None = None
-    content_chunks = 0
-    reasoning_chunks = 0
-    completion_tokens: int | None = None
-    prompt_tokens: int | None = None
 
+def sample(base, model_id, effort):
+    done = threading.Event()
+    points = []
+
+    def monitor():
+        while not done.is_set():
+            gpu = magnitude.query_nvidia() or {}
+            ram = config.system_resources()
+            used = None
+            if ram["ram_total_gb"] is not None and ram["ram_avail_gb"] is not None:
+                used = ram["ram_total_gb"] - ram["ram_avail_gb"]
+            points.append((gpu.get("vram_used_mib"), gpu.get("power_w"), used))
+            done.wait(0.5)
+
+    worker = threading.Thread(target=monitor, daemon=True)
+    worker.start()
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            for raw_line in resp:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    obj = json.loads(data)
-                except ValueError:
-                    continue
-                if obj.get("usage"):
-                    u = obj["usage"]
-                    if isinstance(u.get("completion_tokens"), int) and u["completion_tokens"] > 0:
-                        completion_tokens = u["completion_tokens"]
-                    if isinstance(u.get("prompt_tokens"), int) and u["prompt_tokens"] > 0:
-                        prompt_tokens = u["prompt_tokens"]
-                choices = obj.get("choices") or []
-                if choices:
-                    delta = (choices[0] or {}).get("delta") or {}
-                    has_content = bool(delta.get("content"))
-                    has_reasoning = bool(delta.get("reasoning_content"))
-                    if has_content or has_reasoning:
-                        if first_token_at is None:
-                            first_token_at = time.perf_counter()
-                        if has_content:
-                            content_chunks += 1
-                        if has_reasoning:
-                            reasoning_chunks += 1
-    except (OSError, urllib.error.URLError) as exc:
-        err(f"Ошибка запроса к Magnitude: {exc}")
-        return 1
+        result = measure(base, model_id, effort)
+    finally:
+        done.set()
+        worker.join(timeout=4)
+    power = [p for _, p, _ in points if p is not None]
+    result["vram"] = max((v for v, _, _ in points if v is not None), default=None)
+    result["ram"] = max((r for _, _, r in points if r is not None), default=None)
+    result["watts"] = sum(power) / len(power) if power else None
+    result["wh"] = result["watts"] * result["seconds"] / 3600 if power else None
+    return result
 
-    t1 = time.perf_counter()
-    total_chunks = content_chunks + reasoning_chunks
-    if first_token_at is None or (completion_tokens is None and total_chunks == 0):
-        err("Модель не вернула ни одного токена (пустой поток) — TTFT и скорость измерить не удалось.")
-        return 1
 
-    ttft_s = max(0.0, first_token_at - t0)
-    gen_s = max(0.001, t1 - first_token_at)
-    approx = completion_tokens is None
-    toks = completion_tokens if completion_tokens is not None else total_chunks
-    tps = toks / gen_s
+def table(rows):
+    print("Движок       TTFT с    ток/с   VRAM MiB   RAM GiB   GPU Вт    ~Вт·ч   Модель")
+    for name, model, data in rows:
+        values = []
+        for key in ("ttft", "tps", "vram", "ram", "watts", "wh"):
+            number = data[key]
+            values.append("—" if number is None else f"{number:.3f}" if key == "wh" else f"{number:.2f}")
+        print(f"{name:<10}" + "".join(f"{v:>9}" for v in values) + f"   {model}")
+    print("Пики памяти всей системы, средняя мощность и оценка энергии GPU. "
+          "Без usage скорость не вычисляется.")
 
-    gpu = magnitude.query_nvidia()
-    ok(f"Результат для {C_BOLD}{model_id}{C_RESET}:")
-    print(f"  TTFT (первый токен) : {ttft_s:.2f} s")
-    approx_note = f" {C_DIM}(оценка по SSE-чанкам; сервер не вернул usage){C_RESET}" if approx else ""
-    print(f"  Decode скорость     : {C_GREEN}{C_BOLD}{tps:.1f} tok/s{C_RESET} ({toks} tok за {gen_s:.2f} s){approx_note}")
-    if prompt_tokens:
-        print(f"  Prompt tokens       : {prompt_tokens}")
-    if reasoning_chunks:
-        print(f"  Reasoning chunks    : {reasoning_chunks}")
-    if gpu and gpu["vram_used_mib"] is not None and gpu["vram_total_mib"] is not None:
-        temp_s = f", {gpu['temp_c']}°C" if gpu["temp_c"] is not None else ""
-        print(
-            f"  GPU сейчас          : {gpu['vram_used_mib']}/{gpu['vram_total_mib']} MiB "
-            f"(свободно {gpu['vram_free_gb']:.1f} GB){temp_s}"
-        )
+
+def run_benchmark(cfg, model_hint=None):
+    if basalt.selected():
+        if not basalt.ready():
+            raise ValueError("Сначала запусти Basalt: ryo start")
+        table([("basalt", basalt.MODEL, sample(basalt.BASE, basalt.MODEL, "none"))])
+    else:
+        magnitude.ensure_running(cfg)
+        model_id = magnitude.resolve_model_id(cfg, model_hint or config.load_state().get("active_model"))
+        if not model_id:
+            raise ValueError("Нет моделей Magnitude. Используй ryo pull.")
+        table([("magnitude", model_id, sample(config.magnitude_endpoint(cfg)[2], model_id, "off"))])
     return 0

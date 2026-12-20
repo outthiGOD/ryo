@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ryo"
-version = "1.7.1"
-description = "Local AI workstation orchestrator for Ryoku Linux (Magnitude + Microsoft FreeHand Web + ComfyUI)"
+version = "1.8.0"
+description = "Local AI workstation orchestrator for Ryoku Linux (Magnitude / Basalt + Microsoft FreeHand Web + ComfyUI)"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"

@@ -1,0 +1,233 @@
+"""Switch the local engine only after validating the target. Keep remote connections intact."""
+from __future__ import annotations
+
+import fcntl
+import json
+import subprocess
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import basalt, bench, config, freehand, magnitude, systemd
+
+MAG = config.SVC_MAGNITUDE
+BASE = basalt.UNIT
+
+
+def current():
+    return "basalt" if basalt.selected() else "magnitude"
+
+
+@contextmanager
+def lock():
+    config.state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (config.state_dir() / "engine.lock").open("a") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Уже выполняется операция с движком.") from None
+        yield
+
+
+def stop(unit):
+    result = config.run_cmd(["systemctl", "--user", "stop", unit], timeout=90)
+    if result.returncode or systemd.is_active(unit):
+        raise ValueError(f"Не удалось остановить {unit}: {result.stderr.strip()}")
+
+
+def unload(cfg):
+    with lock():
+        if basalt.selected():
+            if systemd.is_active(BASE):
+                stop(BASE)
+        else:
+            magnitude.stop_model(cfg)
+
+
+def select(name):
+    if name == "basalt":
+        basalt.write(basalt.marker(), "basalt\n")
+    else:
+        basalt.marker().unlink(missing_ok=True)
+
+
+def selected_download():
+    if not systemd.is_active(MAG):
+        return False
+    return any(isinstance(item, dict) and magnitude._state_from_signals(
+        str(item.get("status") or item.get("state") or "")) == "downloading"
+        for item in magnitude.cli_models())
+
+
+def validate(cfg, name):
+    if config.magnitude_endpoint(cfg)[0] not in ("127.0.0.1", "localhost"):
+        raise ValueError("Переключение поддерживает только локальный Magnitude.")
+    if name not in ("basalt", "magnitude"):
+        raise ValueError(f"Неизвестный движок: {name}")
+    if name == "basalt":
+        basalt.preflight()
+    elif not config.find_bin("magnitude"):
+        raise ValueError("Magnitude не установлен.")
+    if name == "basalt" and selected_download():
+        raise ValueError("Magnitude ещё скачивает модель. Дождись завершения загрузки.")
+    if not systemd.is_active(MAG) and systemd.port_open(*config.magnitude_endpoint(cfg)[:2]):
+        raise ValueError("Порт Magnitude занят процессом вне управления systemd.")
+
+
+def activate(cfg, name):
+    other = MAG if name == "basalt" else BASE
+    if systemd.is_active(other):
+        stop(other)
+    select(name)
+    if name == "basalt":
+        basalt.start()
+    else:
+        magnitude.ensure_running(cfg)
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    selected: str
+    magnitude: bool
+    basalt: bool
+    comfy: bool
+    model: str | None
+
+
+def snapshot():
+    mag = systemd.is_active(MAG)
+    return Snapshot(current(), mag, systemd.is_active(BASE), systemd.is_active(config.SVC_COMFYUI),
+                    magnitude.loaded_model_name() if mag else None)
+
+
+def restore(cfg, prior):
+    for unit, running in ((BASE, prior.basalt), (MAG, prior.magnitude)):
+        if not running and systemd.is_active(unit):
+            stop(unit)
+    select(prior.selected)
+    if prior.basalt and not systemd.is_active(BASE):
+        basalt.start()
+    if prior.magnitude and not systemd.is_active(MAG):
+        magnitude.ensure_running(cfg)
+    if prior.model and magnitude.loaded_model_name() != prior.model:
+        result = config.run_cmd([magnitude.mag_bin(), "models", "load", prior.model])
+        if result.returncode:
+            config.warn(f"Не удалось повторно загрузить {prior.model}.")
+    if prior.comfy and not systemd.is_active(config.SVC_COMFYUI):
+        systemd.start(config.SVC_COMFYUI)
+
+
+def switch(cfg, name, restart=False):
+    with lock():
+        validate(cfg, name)
+        freehand.read_config()
+        prior = snapshot()
+        try:
+            if prior.comfy:
+                stop(config.SVC_COMFYUI)
+            if restart and name == "basalt" and prior.basalt:
+                stop(BASE)
+            activate(cfg, name)
+            model = basalt.MODEL
+            if name == "magnitude":
+                model = magnitude.resolve_model_id(cfg, config.load_state().get("active_model"))
+                if not model:
+                    model = magnitude.resolve_model_id(cfg, None)
+            freehand.switch_engine(cfg, model)
+        except (Exception, SystemExit, KeyboardInterrupt):
+            restore(cfg, prior)
+            raise
+    config.ok(f"Локальный движок: {name}. Изменения FreeHand действуют для новых бесед.")
+    return 0
+
+
+def compare(cfg, hint):
+    with lock():
+        for name in ("basalt", "magnitude"):
+            validate(cfg, name)
+        prior = snapshot()
+        if prior.comfy:
+            raise ValueError("Перед сравнением останови ComfyUI: ryo comfy stop")
+        if not hint:
+            hint = config.load_state().get("active_model")
+        started = False
+        rows = []
+        try:
+            activate(cfg, "magnitude")
+            model = magnitude.resolve_model_id(cfg, hint or prior.model)
+            if not model:
+                raise ValueError("Укажи установленную модель Magnitude: ryo engine benchmark ID")
+            for name, base, mid in (("magnitude", config.magnitude_endpoint(cfg)[2], model),
+                                    ("basalt", basalt.BASE, basalt.MODEL)):
+                if name == "basalt":
+                    activate(cfg, name)
+                config.info(f"{name} · {mid} — прогрев и замер…")
+                effort = "none" if name == "basalt" else "off"
+                started = True
+                bench.measure(base, mid, effort, limit=16)
+                rows.append((name, mid, bench.sample(base, mid, effort)))
+        finally:
+            restore(cfg, prior)
+            if started and prior.magnitude and not prior.model:
+                magnitude.stop_model(cfg)
+    print(f"Пакет Basalt: {basalt.pack_path()}")
+    bench.table(rows)
+    return 0
+
+
+def status(args):
+    gpu = basalt.hardware()
+    tier = basalt.recommend(gpu.get("vram_mib", 0))
+    path = basalt.pack_path()
+    running = systemd.is_active(BASE)
+    report = {
+        "selected": current(), "gpu": gpu,
+        "magnitude": {"installed": bool(config.find_bin("magnitude")), "active": systemd.is_active(MAG)},
+        "basalt": {"installed": basalt.binary().is_file(), "active": running,
+                   "ready": running and basalt.ready(),
+                   "endpoint": basalt.BASE, "pack": str(path) if path else None},
+        "recommended": basalt.filename(tier) if tier else None,
+    }
+    if "--json" in args:
+        print(json.dumps(report, indent=2))
+        return 0
+    for name in ("magnitude", "basalt"):
+        row = report[name]
+        state = "запущен" if row["active"] else "остановлен" if row["installed"] else "не установлен"
+        print(f"{'*' if current() == name else ' '} {name:10} {state}")
+    ready = "да" if report["basalt"]["ready"] else "нет"
+    print(f"Basalt: {path or 'нет пакета'} · {basalt.BASE} · готов: {ready}")
+    if tier:
+        print(f"GPU 0: {gpu['name']} · {gpu['vram_mib']} MiB · sm {gpu['capability']} · R{gpu['driver']}")
+        print(f"По объёму VRAM: {basalt.filename(tier)} ({basalt.PACKS[tier][1]/2**30:.2f} GiB)")
+        if gpu["capability"] != "12.0" or gpu["driver"] < 580:
+            config.warn("Для запуска требуется sm_120 и драйвер R580+.")
+    else:
+        print("Нет данных GPU 0 или менее 6 ГБ VRAM. Автоподбор недоступен.")
+    return 0
+
+
+def command(cfg, args):
+    try:
+        match args:
+            case [] | ["list" | "status" | "recommend"] | ["list" | "status" | "recommend", "--json"]:
+                return status(args)
+            case ["use", ("basalt" | "magnitude") as name]:
+                return switch(cfg, name)
+            case ["benchmark"] | ["benchmark", _]:
+                return compare(cfg, args[1] if len(args) == 2 else None)
+            case ["install", "basalt"]:
+                with lock():
+                    basalt.install()
+            case ["configure", "basalt", path]:
+                with lock():
+                    basalt.configure(Path(path))
+            case ["pull", "basalt"] | ["pull", "basalt", _]:
+                with lock():
+                    basalt.pull(args[2] if len(args) == 3 else "auto")
+            case _:
+                raise ValueError("ryo engine list|status|recommend|install basalt|configure basalt FILE|"
+                                 "pull basalt [auto|6|8|12|16|24]|use basalt|use magnitude|benchmark [ID]")
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"Ошибка {exc.cmd[0]} (код {exc.returncode})") from exc
+    return 0

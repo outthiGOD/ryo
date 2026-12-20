@@ -5,7 +5,7 @@ _ryo_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    cmds="web menu apis dashboard settings mode backup freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
+    cmds="web menu engine apis dashboard settings mode backup freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds" -- "$cur") )
@@ -13,6 +13,13 @@ _ryo_completions() {
     fi
 
     case "$prev" in
+        engine) COMPREPLY=( $(compgen -W "list status recommend install configure pull use benchmark" -- "$cur") ) ;;
+        install|configure|pull|use)
+            if [[ ${COMP_WORDS[1]} == engine ]]; then
+                local names=basalt
+                [[ $prev == use ]] && names="magnitude basalt"
+                COMPREPLY=( $(compgen -W "$names" -- "$cur") )
+            fi ;;
         preset|presets)
             presets="list edit agent deep chat fast"
             COMPREPLY=( $(compgen -W "$presets" -- "$cur") )
@@ -33,10 +40,10 @@ _ryo_completions() {
             COMPREPLY=( $(compgen -W "stop --no-open" -- "$cur") )
             ;;
         logs)
-            COMPREPLY=( $(compgen -W "magnitude mag freehand fh comfy comfyui audit" -- "$cur") )
+            COMPREPLY=( $(compgen -W "magnitude mag basalt freehand fh comfy comfyui audit" -- "$cur") )
             ;;
         restart)
-            COMPREPLY=( $(compgen -W "all magnitude mag freehand fh" -- "$cur") )
+            COMPREPLY=( $(compgen -W "all magnitude mag basalt freehand fh" -- "$cur") )
             ;;
         guard)
             COMPREPLY=( $(compgen -W "test edit" -- "$cur") )

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ryo.config import SECURITY_LEVELS, security_level, set_security_level
-from ryo import __version__, audit, bench, freehand, guard, magnitude, maintenance, notify, panel, systemd
+from ryo import __version__, audit, basalt, bench, engine, freehand, guard, magnitude, maintenance, notify, panel, systemd
 from ryo.config import (
     C_BOLD,
     C_DIM,
@@ -273,6 +273,15 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
         raise SystemExit(1)
 
     preset = presets[preset_name]
+    if basalt.selected():
+        if load_model:
+            engine.switch(cfg, "basalt")
+        freehand.sync_preset(cfg, preset, basalt.MODEL)
+        state = load_state()
+        state["active_preset"] = preset_name
+        save_state(state)
+        ok(f"Пресет {preset_name} применён к Basalt, контекст {basalt.CONTEXT}.")
+        return
     stop_comfy_if_running()
     magnitude.ensure_running(cfg)
 
@@ -322,28 +331,31 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
 
 def cmd_open(cfg: dict[str, Any], args: list[str]) -> int:
     no_model = "--no-model" in args
-    if not no_model:
+    general = cfg.get("general", {})
+    if not no_model and basalt.selected():
+        if not systemd.is_active(basalt.UNIT) or not basalt.ready():
+            engine.switch(cfg, "basalt")
+    elif not no_model:
         stop_comfy_if_running()
-    magnitude.ensure_running(cfg)
-    state = load_state()
-    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
-    presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
-    preset_name = state.get("active_preset") or general.get("default_preset", "agent")
-    preset = presets.get(preset_name) or (next(iter(presets.values())) if presets else {})
+        magnitude.ensure_running(cfg)
+        state = load_state()
+        presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
+        preset_name = state.get("active_preset") or general.get("default_preset", "agent")
+        preset = presets.get(preset_name) or (next(iter(presets.values())) if presets else {})
 
-    model_id = state.get("active_model") or magnitude.resolve_model_id(cfg, preset.get("model_match"))
-    if model_id and not no_model and not magnitude.is_model_loaded(model_id):
-        problem = magnitude_load_model(model_id, str(preset.get("context", "128k")), preset.get("drafter"))
-        if problem:
-            warn(problem)
+        model_id = state.get("active_model") or magnitude.resolve_model_id(cfg, preset.get("model_match"))
+        if model_id and not magnitude.is_model_loaded(model_id):
+            problem = magnitude_load_model(model_id, str(preset.get("context", "128k")), preset.get("drafter"))
+            if problem:
+                warn(problem)
 
-    # Preserve settings changed in FreeHand UI; only sync automatically on first setup
-    if not freehand.is_configured_for_magnitude(cfg) and preset:
-        try:
-            freehand.sync_preset(cfg, preset, model_id)
-        except freehand.FreeHandConfigError as exc:
-            err(str(exc))
-            return 1
+        # Preserve settings changed in FreeHand UI; only sync automatically on first setup
+        if not freehand.is_configured_for_magnitude(cfg) and preset:
+            try:
+                freehand.sync_preset(cfg, preset, model_id)
+            except freehand.FreeHandConfigError as exc:
+                err(str(exc))
+                return 1
 
     url = freehand.ensure_web_running(cfg)
     app_mode = bool(general.get("browser_app_mode", True)) and "--tab" not in args
@@ -422,6 +434,9 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
             if not choice:
                 return 0
             sel = conns[labels.index(choice)]["id"]
+        if sel in ("basalt", "magnitude"):
+            engine.switch(cfg, sel)
+            sel = "local"
         ok_flag, msg = freehand.use_connection(str(sel))
         if ok_flag:
             ok(f"Дефолтное подключение для новых бесед: {msg}")
@@ -484,6 +499,25 @@ def cmd_models(cfg: dict[str, Any], args: list[str]) -> int:
     use_dmenu = "--dmenu" in flags
     yes = "--yes" in flags or "-y" in flags
 
+    if basalt.selected() and action not in ("search",):
+        if action in ("list", "ls", "l", "info", "show"):
+            return engine.status([])
+        if action in ("load", "start"):
+            return cmd_start(cfg, positional)
+        if action in ("pull", "add"):
+            return cmd_pull(cfg, positional)
+        if action == "verify":
+            path = basalt.pack_path()
+            basalt.check_pack(path)
+            for tier, (_, _, digest) in basalt.PACKS.items():
+                if path.name == basalt.filename(tier):
+                    if not basalt.check_hash(path, digest):
+                        raise ValueError("Ошибка SHA-256")
+                    ok("SHA-256 совпадает.")
+                    return 0
+            ok("Проверен только заголовок внешнего пакета.")
+            return 0
+        raise ValueError("Управление GGUF доступно после ryo engine use magnitude")
     if action == "search":
         return panel.search(" ".join(positional))
     if action == "verify":
@@ -609,16 +643,17 @@ def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
 
     def run_model_list() -> int:
         rc = cmd_models(cfg, ["list"])
-        if use_dmenu and not sys.stdin.isatty():
+        if use_dmenu and not sys.stdin.isatty() and not basalt.selected():
             inv = magnitude.models_inventory()
             top = inv[0]["id"] if inv else "нет моделей"
             notify.send("ryo — модели", f"Установлено: {len(inv)}. Первая: {top}")
         return rc
 
     root = [
+        ("engine", f"Движок: {engine.current()} → переключить"),
         ("open", "▶  Открыть FreeHand Web + загрузить модель"),
         ("open_no_model", "▷  Открыть FreeHand без модели"),
-        ("models", f"󰋊  Модели (загрузить / скачать / удалить)  [{len(magnitude.models_inventory()) or '—'}]"),
+        ("models", f"󰋊  Модели (загрузить / скачать / удалить)  [{'basalt' if basalt.selected() else len(magnitude.models_inventory()) or '—'}]"),
         ("preset", f"󰒅  Пресет: {active_preset} → сменить"),
         ("freehand", "󰊻  FreeHand (stop / restart)"),
         ("comfy", "󰏘  ComfyUI (запуск / остановка)"),
@@ -632,6 +667,9 @@ def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
         return 0
     action = next((key for key, label in root if label == choice), None)
 
+    if action == "engine":
+        chosen = safe_pick(["magnitude", "basalt"], "Локальный движок")
+        return engine.switch(cfg, chosen) if chosen else 0
     if action == "open":
         return cmd_open(cfg, [])
     if action == "open_no_model":
@@ -645,6 +683,8 @@ def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
             ("rm", "Удалить модель"),
             ("info", "Информация о модели"),
         ]
+        if basalt.selected():
+            sub = [entry for entry in sub if entry[0] in ("list", "load", "info")]
         s = safe_pick([label for _, label in sub], "Модели")
         if not s:
             return 0
@@ -766,6 +806,10 @@ def _cmd_menu_guarded(cfg: dict[str, Any], args: list[str]) -> int:
 
 
 def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
+    if basalt.selected():
+        if any(arg not in (basalt.MODEL, "--dmenu") for arg in args):
+            raise ValueError("Для другого пакета: ryo engine configure basalt FILE")
+        return engine.switch(cfg, "basalt")
     stop_comfy_if_running()
     magnitude.ensure_running(cfg)
     use_dmenu = "--dmenu" in args
@@ -819,13 +863,15 @@ def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
 
 def cmd_stop(cfg: dict[str, Any], _args: list[str]) -> int:
     info("Выгружаю LLM-модель из VRAM...")
-    magnitude.stop_model(cfg)
-    ok("Модель выгружена (сервис Magnitude продолжает ждать в фоне).")
+    engine.unload(cfg)
+    ok("Basalt остановлен." if basalt.selected() else "Модель выгружена (сервис Magnitude продолжает ждать в фоне).")
     notify.send("ryo — VRAM освобождена", "LLM-модель выгружена из видеопамяти.")
     return 0
 
 
 def cmd_pull(cfg: dict[str, Any], args: list[str]) -> int:
+    if basalt.selected():
+        raise ValueError("Для Basalt: ryo engine pull basalt. Для GGUF: ryo engine use magnitude.")
     if not args:
         err("Укажи модель с Hugging Face, например:\n  ryo pull AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S")
         return 1
@@ -907,6 +953,8 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
 
     key, val = args[0].lower(), args[1]
 
+    if basalt.selected() and key in ("vram", "ctx", "context", "idle"):
+        raise ValueError("Это настройка Magnitude. Конфигурация Basalt: ~/.config/ryo/basalt.json")
     if key == "vram":
         if not re.fullmatch(r"(?:auto|\d+(?:\.\d+)?[GMKgmк]?)", val):
             err(f"Некорректное значение VRAM: {val!r} (пример: 1.5G, 2G, 4G, auto)")
@@ -977,7 +1025,7 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
             with freehand.config_lock():
                 fh_cfg = freehand.read_config()
                 _c0, _ = load_config_safe()
-                _, _, _base = magnitude_endpoint(_c0)
+                _base = freehand.local_base(_c0)
                 target, cid, applied = freehand.connection_target(fh_cfg, _base)
                 req_extra = target.setdefault("request_extra", {})
                 if not isinstance(req_extra, dict):
@@ -1000,9 +1048,11 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
             with freehand.config_lock():
                 fh_cfg = freehand.read_config()
                 _c0, _ = load_config_safe()
-                _, _, _base = magnitude_endpoint(_c0)
+                _base = freehand.local_base(_c0)
                 target, cid, applied = freehand.connection_target(fh_cfg, _base)
                 freehand.apply_qwen4_effort(target, val)
+                if basalt.selected() and val in ("off", "none"):
+                    target["request_extra"]["reasoning_effort"] = "none"
                 freehand.finish_connection_update(fh_cfg, cid, applied)
                 freehand.write_config(fh_cfg)
         except freehand.FreeHandConfigError as exc:
@@ -1030,8 +1080,8 @@ def cmd_comfy(cfg: dict[str, Any], args: list[str]) -> int:
         err(f"ComfyUI не установлен в {comfy_dir}. Запусти install.sh (без --skip-comfy).")
         return 1
 
-    info("Выгружаю LLM из Magnitude (арбитраж 12 GB VRAM)...")
-    magnitude.stop_model(cfg)
+    info("Освобождаю VRAM под ComfyUI...")
+    engine.unload(cfg)
     time.sleep(1.0)
 
     if not systemd.is_active(SVC_COMFYUI):
@@ -1053,7 +1103,7 @@ def cmd_comfy(cfg: dict[str, Any], args: list[str]) -> int:
 
 def cmd_off(cfg: dict[str, Any], _args: list[str]) -> int:
     info("Освобождаю RTX 5070 (выгружаю LLM + останавливаю ComfyUI)...")
-    magnitude.stop_model(cfg)
+    engine.unload(cfg)
     if systemd.is_active(SVC_COMFYUI):
         systemd.stop(SVC_COMFYUI)
     gpu = magnitude.query_nvidia()
@@ -1069,7 +1119,13 @@ def cmd_off(cfg: dict[str, Any], _args: list[str]) -> int:
 
 def cmd_restart(_cfg: dict[str, Any], args: list[str]) -> int:
     target = args[0] if args else "all"
-    if target in ("all", "magnitude", "mag"):
+    if target == "basalt" or (target == "all" and basalt.selected()):
+        if not basalt.selected():
+            raise ValueError("Сначала выполни ryo engine use basalt")
+        engine.switch(_cfg, "basalt", restart=True)
+    elif target in ("all", "magnitude", "mag"):
+        if basalt.selected():
+            raise ValueError("Сначала выполни ryo engine use magnitude")
         info("Перезапускаю Magnitude...")
         systemd.restart(SVC_MAGNITUDE)
         ok("Magnitude перезапущен.")
@@ -1077,8 +1133,8 @@ def cmd_restart(_cfg: dict[str, Any], args: list[str]) -> int:
         info("Перезапускаю FreeHand Web...")
         systemd.restart(SVC_FREEHAND)
         ok("FreeHand Web перезапущен.")
-    if target not in ("all", "magnitude", "mag", "freehand", "fh"):
-        err("Используй: ryo restart [all|magnitude|freehand]")
+    if target not in ("all", "magnitude", "mag", "basalt", "freehand", "fh"):
+        err("Используй: ryo restart [all|magnitude|basalt|freehand]")
         return 1
     return 0
 
@@ -1123,19 +1179,26 @@ def collect_status(cfg: dict[str, Any]) -> dict[str, Any]:
     comfy_up = systemd.is_active(SVC_COMFYUI)
     ufile = freehand_url_file()
     fh_url = ufile.read_text(encoding="utf-8").strip() if ufile.is_file() else None
-    loaded = magnitude.loaded_model_name() if mag_up else None
-    models = magnitude.api_models(cfg) if mag_up else []
+    basalt_up = systemd.is_active(basalt.UNIT)
+    if basalt.selected():
+        loaded = basalt.MODEL if basalt_up and basalt.ready() else None
+        models = [basalt.MODEL] if basalt.settings().exists() else []
+    else:
+        loaded = magnitude.loaded_model_name() if mag_up else None
+        models = magnitude.api_models(cfg) if mag_up else []
     comfy_port = int(general.get("comfyui_port", 8188))
     return {
         "version": __version__,
         "preset": state.get("active_preset", general.get("default_preset", "agent")),
-        "active_model": state.get("active_model"),
+        "engine": engine.current(),
+        "active_model": basalt.MODEL if basalt.selected() else state.get("active_model"),
         "loaded_model": loaded,
         "available_models": models,
         "gpu": gpu,
         "magnitude_endpoint": f"{host}:{port}",
         "services": {
             "magnitude": mag_up,
+            "basalt": basalt_up,
             "freehand": fh_up,
             "comfyui": comfy_up,
         },
@@ -1175,7 +1238,7 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
             mode = "Stopped"
 
         tooltip_lines = [
-            f"ryo v{__version__} · {mode}",
+            f"ryo v{__version__} · {data.get('engine', 'magnitude')} · {mode}",
             f"Пресет: {data['preset']}",
         ]
         if gpu:
@@ -1205,6 +1268,8 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
     mag_s = C_GREEN + "active" + C_RESET if data["services"]["magnitude"] else C_RED + "stopped" + C_RESET
     fh_s = C_GREEN + "active" + C_RESET if data["services"]["freehand"] else C_RED + "stopped" + C_RESET
     cf_s = C_GREEN + "active" + C_RESET if data["services"]["comfyui"] else C_DIM + "stopped" + C_RESET
+    print(f"  Движок     : {data['engine']}")
+    print(f"  Basalt     : {'active' if data['services']['basalt'] else 'stopped'}  ({basalt.BASE})")
     print(f"  Magnitude  : {mag_s}  ({data['magnitude_endpoint']})")
     print(f"  ryo-guard  : {SECURITY_LEVELS[data['security_level']]}")
     print(f"  FreeHand   : {fh_s}  ({data['freehand_url'] or '—'})")
@@ -1321,6 +1386,7 @@ def cmd_logs(_cfg: dict[str, Any], args: list[str]) -> int:
     mapping = {
         "magnitude": SVC_MAGNITUDE,
         "mag": SVC_MAGNITUDE,
+        "basalt": basalt.UNIT,
         "freehand": SVC_FREEHAND,
         "fh": SVC_FREEHAND,
         "comfy": SVC_COMFYUI,
@@ -1328,7 +1394,7 @@ def cmd_logs(_cfg: dict[str, Any], args: list[str]) -> int:
     }
     unit = mapping.get(target)
     if not unit:
-        err(f"Неизвестный сервис '{target}'. Используй: magnitude | freehand | comfy | audit")
+        err(f"Неизвестный сервис '{target}'. Используй: magnitude | basalt | freehand | comfy | audit")
         return 1
     if not shutil.which("journalctl"):
         err("`journalctl` не найден в PATH.")
@@ -1362,6 +1428,16 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
     if ram_tot is not None:
         add("system_ram", True if ram_tot >= 30.0 else None, f"всего {ram_tot} GB, доступно {ram_av} GB")
 
+    if basalt.selected() or basalt.binary().is_file():
+        hw = basalt.hardware()
+        add("basalt_gpu", hw.get("capability") == "12.0" and hw.get("driver", 0) >= 580,
+            f"{hw} · требуется Blackwell sm_120, R580+, cuBLAS 13")
+        add("basalt_cli", basalt.binary().is_file(), str(basalt.binary()))
+        try:
+            basalt.check_pack(basalt.pack_path())
+            add("basalt_pack", True, str(basalt.pack_path()))
+        except (ValueError, OSError) as exc:
+            add("basalt_pack", False if basalt.selected() else None, str(exc))
     m_bin = find_bin("magnitude")
     add("magnitude_cli", bool(m_bin), m_bin or "не найден")
 
@@ -1400,7 +1476,7 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
     if fh_path.is_file():
         try:
             fh = freehand.read_config()
-            _, _, expected_base = magnitude_endpoint(cfg)
+            expected_base = freehand.local_base(cfg)
             wired = fh.get("provider") == "openai-chat" and str(fh.get("api_base", "")).rstrip("/") == expected_base
             add(
                 "freehand_config",
@@ -1445,9 +1521,15 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
 def print_help() -> None:
     print(
         f"""{C_BOLD}ryo v{__version__}{C_RESET} — оркестратор локального AI-стека для Ryoku Linux
-(Magnitude + Microsoft FreeHand Web + ComfyUI)
+(Magnitude / Basalt + Microsoft FreeHand Web + ComfyUI)
 
 {C_BOLD}Основные команды:{C_RESET}
+  ryo engine list|status|recommend [--json]
+  ryo engine install basalt    Установить без загрузки модели
+  ryo engine pull basalt [auto|6|8|12|16|24]  Скачать Qwen4 STQ
+  ryo engine configure basalt FILE  Указать свой пакет Qwen4 .basalt
+  ryo engine use basalt|magnitude   Переключить локальный движок
+  ryo engine benchmark [ID]    Сравнить движки на одном запросе
   ryo dashboard [--once]       Панель ресурсов и сервисов
   ryo settings                 Настройки модели и защиты
   ryo mode [режим]             eco, balanced, coding, deep, gaming, image
@@ -1480,8 +1562,8 @@ def print_help() -> None:
   ryo bench [модель]           Замер скорости (TTFT + tok/s) на RTX 5070
   ryo audit [--blocked] [-n N] История команд агента и срабатываний guard
   ryo guard [test "<cmd>"|edit] Проверка/редактирование фильтра безопасности
-  ryo logs [magnitude|freehand|comfy|audit]
-  ryo restart [all|mag|fh]     Перезапустить фоновые сервисы
+  ryo logs [magnitude|basalt|freehand|comfy|audit]
+  ryo restart [all|mag|basalt|fh]     Перезапустить фоновые сервисы
   ryo update self|rollback     Обновить ryo из main или вернуть предыдущую версию
   ryo update                   Обновить Magnitude, FreeHand и ComfyUI
   ryo doctor [--json]          Полная диагностика стека (работает даже без presets.toml)
@@ -1498,6 +1580,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print_help()
         return 0
 
+    if args and args[0] == "engine":
+        cfg, cfg_error = load_config_safe()
+        if cfg_error and args[1:2] in (["use"], ["benchmark"]):
+            raise ValueError(cfg_error)
+        return engine.command(cfg, args[1:])
     if args and args[0] == "apis":
         from . import catalog
         return catalog.search(args[1:])
@@ -1519,6 +1606,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return cmd_audit(cfg, args[1:])
 
     if args and args[0] == "update" and args[1:] in (["self"], ["rollback"]):
+        if args[1] == "rollback" and basalt.selected():
+            raise ValueError("Перед откатом переключись на Magnitude: ryo engine use magnitude")
         return cmd_update({}, args[1:])
     if args and args[0] == "backup":
         with freehand.config_lock():
@@ -1566,10 +1655,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = sys.argv[1:] if argv is None else argv
         result = _main_impl(args)
-        if args and args[0] in {"backup", "mode", "settings", "update", "set", "preset", "models", "pull"}:
+        if args and args[0] in {"engine", "backup", "mode", "settings", "update", "set", "preset", "models", "pull"}:
             maintenance.log_event(args[0], result)
         return result
-    except (OSError, ValueError, EOFError) as exc:
+    except (OSError, ValueError, EOFError, subprocess.CalledProcessError) as exc:
         err(str(exc))
         return 1
     except KeyboardInterrupt:

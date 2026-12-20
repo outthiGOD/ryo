@@ -1,3 +1,3 @@
 """ryo — Local AI workstation orchestrator for Ryoku Linux."""
 
-__version__ = "1.7.1"
+__version__ = "1.8.0"

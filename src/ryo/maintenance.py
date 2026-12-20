@@ -37,6 +37,7 @@ def targets():
         "security-level": config.config_dir() / "security-level",
         "freehand.json": config.freehand_config_file(),
         "magnitude.json": config.magnitude_config_file(),
+        "basalt.json": config.config_dir() / "basalt.json",
         "AGENTS.md": config.freehand_agents_file(),
     }
 

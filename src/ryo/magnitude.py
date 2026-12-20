@@ -471,7 +471,7 @@ def query_nvidia() -> dict[str, Any] | None:
             "nvidia-smi",
             "--query-gpu=name,memory.used,memory.total,temperature.gpu,utilization.gpu,power.draw",
             "--format=csv,noheader,nounits",
-        ]
+        ], timeout=3
     )
     if res.returncode != 0 or not res.stdout.strip():
         return None

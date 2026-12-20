@@ -4,6 +4,7 @@ _ryo() {
   local -a commands
   commands=(
     'apis:Поиск публичных API'
+    'engine:Движки Magnitude и Basalt'
     'dashboard:Панель управления' 'settings:Настройки' 'mode:Режим работы' 'backup:Копии настроек'
     'web:Открыть FreeHand Web'
     'menu:Интерактивное меню управления (fzf / wofi)'
@@ -44,11 +45,12 @@ _ryo() {
       ;;
     args)
       case $words[1] in
+        engine) _values 'action' list status recommend install configure pull use benchmark ;;
         preset|presets) _values 'preset' list edit agent deep chat fast ;;
         set) _values 'param' vram ctx temp effort idle ;;
         comfy|comfyui) _values 'action' stop --no-open ;;
-        logs) _values 'service' magnitude mag freehand fh comfy comfyui audit ;;
-        restart) _values 'service' all magnitude mag freehand fh ;;
+        logs) _values 'service' magnitude mag basalt freehand fh comfy comfyui audit ;;
+        restart) _values 'service' all magnitude mag basalt freehand fh ;;
         guard) _values 'action' test edit ;;
         status|st) _values 'flag' --json --waybar ;;
         doctor) _values 'flag' --deep --json ;;

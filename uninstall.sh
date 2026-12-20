@@ -84,10 +84,11 @@ if agents_path.is_file():
 PY
 
 echo "==> Остановка и удаление systemd --user сервисов..."
-for unit in ryo-freehand.service ryo-comfyui.service magnitude.service; do
+for unit in ryo-basalt.service ryo-freehand.service ryo-comfyui.service magnitude.service; do
   systemctl --user disable --now "$unit" 2>/dev/null || true
   rm -f "$HOME/.config/systemd/user/$unit"
 done
+rm -f "$HOME/.config/systemd/user/magnitude.service.d/90-ryo-engine.conf" "$HOME/.config/ryo/basalt-selected"
 systemctl --user daemon-reload 2>/dev/null || true
 
 echo "==> Удаление пакета ryo, автодополнений, PATH-блоков и ярлыков..."
@@ -105,6 +106,9 @@ rm -f "$HOME/.local/bin/ryo" \
       "$HOME/.local/share/applications/ryo-freehand.desktop" \
       "$HOME/.local/share/applications/ryo-comfyui.desktop"
 rm -rf "$HOME/.local/share/ryo"
+if [[ -d "$HOME/.local/share/ryo-basalt" ]]; then
+  echo "Файлы Basalt и модели сохранены в ~/.local/share/ryo-basalt"
+fi
 
 # Аккуратно удалить только маркерные блоки `# >>> ryo >>> ... # <<< ryo <<<` из shell rc
 python3 - <<'PY'
