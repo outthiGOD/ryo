@@ -1,7 +1,7 @@
 # Fish completions for ryo
 complete -c ryo -f
 
-set -l ryo_cmds web menu dashboard settings mode backup freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help
+set -l ryo_cmds web menu apis dashboard settings mode backup freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help
 
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a web     -d "Открыть FreeHand Web"
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a menu    -d "Интерактивное меню управления"
@@ -48,3 +48,4 @@ complete -c ryo -n "__fish_seen_subcommand_from mode" -a "eco balanced coding de
 complete -c ryo -n "__fish_seen_subcommand_from backup" -a "create list restore"
 complete -c ryo -n "__fish_seen_subcommand_from update" -a "self rollback"
 complete -c ryo -n "__fish_seen_subcommand_from addons" -a "list install remove sync"
+complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a apis -d "Поиск публичных API"

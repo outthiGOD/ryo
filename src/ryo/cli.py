@@ -1457,6 +1457,7 @@ def print_help() -> None:
   ryo doctor --deep [--json]   Расширенная диагностика
   ryo                          Открыть FreeHand Web + загрузить модель (если спит)
   ryo --no-model               Открыть FreeHand Web без автозагрузки модели
+  ryo apis <query> [--https] [--no-auth]  Локальный поиск API
   ryo fh addons [list|sync|install|remove] [имя]  Навыки и MCP FreeHand
   ryo freehand security [low|medium|high]  Показать или сменить уровень защиты
   ryo freehand [open|start|stop|restart|use|status]
@@ -1496,6 +1497,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if args and args[0] in ("-h", "--help", "help"):
         print_help()
         return 0
+
+    if args and args[0] == "apis":
+        from . import catalog
+        return catalog.search(args[1:])
 
     # `doctor` and `status` and `guard` work even when presets.toml is missing or broken
     if len(args) >= 2 and args[0] in ("freehand", "fh") and args[1] in ("security", "addons"):

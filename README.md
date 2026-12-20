@@ -8,9 +8,9 @@
 - **Microsoft FreeHand Web** (`127.0.0.1:8123`) — единый интерфейс для чата и системного агента с **Auto-Compaction**, точечной политикой **`sudo`**, токен-фильтром **`pre_bash` (`ryo-guard`)**, журналом аудита **`ryo-audit` (`0600`)** и уведомлениями (`notify-send`).
 - **ComfyUI + ComfyUI-Manager** (`127.0.0.1:8188`) — изолированное `uv`-окружение (Python 3.12 + PyTorch CUDA 12.8 под Blackwell `sm_120`) с **автоматическим арбитражем 12 GB VRAM**.
 
-## FreeHand в 1.6.0
+## FreeHand в 1.7.0
 
-При установке `install.sh` подключает девять навыков и три MCP-сервера. Они доступны в новых сессиях FreeHand. При обновлении с 1.5 через `ryo update self` набор установится при следующем запуске FreeHand через ryo или его systemd-обёртку. Чтобы применить изменения сразу без перезапуска сервиса, выполни `ryo fh addons sync` и открой новую сессию.
+При установке `install.sh` подключает 12 навыков и 4 MCP-сервера. Они доступны в новых сессиях FreeHand. При обновлении с 1.5 или 1.6 через `ryo update self` набор установится при следующем запуске FreeHand через ryo или его systemd-обёртку. Чтобы применить изменения сразу без перезапуска сервиса, выполни `ryo fh addons sync` и открой новую сессию.
 
 ### Навыки
 
@@ -18,6 +18,9 @@
 
 | Команда | Задача |
 |---|---|
+| `/unslop` | Доработать интерфейс сайта или приложения. Дополнительный видеорендер требует Playwright и ffmpeg |
+| `/public-apis` | Найти API в локальном каталоге. В терминале попробуй `ryo apis weather --https --no-auth` или `ryo apis --categories` |
+| `/ryo-context` | Проиндексировать документацию проекта и найти нужные фрагменты |
 | `/ryo-debug` | Воспроизвести сбой и найти причину |
 | `/ryo-tdd` | Написать тест, показать падение, исправить и проверить |
 | `/ryo-review` | Проверить текущие изменения Git на регрессии |
@@ -30,7 +33,9 @@
 
 ### MCP и конфиденциальность
 
-Локальные инструменты запускаются по запросу, без фоновых портов и Node.js. У них фиксированный набор команд без пользовательских аргументов.
+Локальные инструменты запускаются по запросу. Для Context Mode нужен Node.js ≥ 24.15. Полный установщик добавляет Node.js при отсутствии. После `ryo update self` проверь `node -v` отдельно.
+
+- **Context Mode** предоставляет `ctx_index` для текста или файла внутри текущего проекта, `ctx_search` и `ctx_stats`. Индекс сохраняется на диске. Работай из каталога проекта и не индексируй секреты. Используется адаптер OpenCode для определения рабочей папки. Хуки других агентов, запуск кода, загрузка URL и удаление базы через MCP отключены. Для отключения сервера выполни `ryo fh addons remove context-mode`, а сопровождающего навыка — `ryo fh addons remove ryo-context`.
 
 - **ryo-system** показывает GPU, память, диск и состояния трёх служб. Не передаёт URL авторизации FreeHand.
 - **ryo-git** показывает статус, статистику изменений и восемь последних коммитов. Используй в доверенном репозитории. Имена файлов и заголовки коммитов попадают в контекст выбранной модели.
@@ -56,6 +61,9 @@ freehand mcp call ryo-system resources '{}'
 
 Набор ориентирован на локальную разработку и диагностику Ryoku. Приоритет получили навыки с чётким назначением и инструменты без постоянных фоновых процессов. Сторонние команды и скрипты из сборников не загружаются при установке.
 
+- [Unslop](https://github.com/heydamir/unslop/tree/7b01aa91a3f0074dadc00d6d4b3d098ab12dcbfd/skills/unslop) — оригинальный навык Damir Sokolovsky с материалами, CC BY 4.0.
+- [Public APIs](https://github.com/public-apis/public-apis/tree/ba8e6b056c8314e8280e18198fdcf220f6a76325) — 2 618 записей из таблиц README в формате JSON, MIT. Доступность API проверяй у провайдера.
+- [Context Mode](https://github.com/mksglu/context-mode/releases/tag/v2.2.22) — оригинальный npm-архив context-mode 2.2.22, Elastic License 2.0. Адаптер ryo проверяет SHA-256 и запускает только server.mjs.
 - [Microsoft FreeHand](https://github.com/microsoft/FreeHand/blob/0b9b45f1f6372a1185579267121277062284df08/docs/usage.md#skills) и [Context7](https://github.com/upstash/context7) — форматы и подключение.
 - [obra/superpowers](https://github.com/obra/superpowers/tree/522986dabe61efd8bee711a6ffe30df679cf6195/skills) — сокращённые русские адаптации systematic-debugging, test-driven-development, verification-before-completion и receiving-code-review. [Лицензия MIT](src/ryo/skills/LICENSE-superpowers.txt) включена в пакет.
 - Хабр — [проектирование навыков](https://habr.com/ru/articles/1011524/) и [TDD с проверкой замечаний ревью](https://habr.com/ru/articles/1117546/).

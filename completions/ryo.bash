@@ -5,7 +5,7 @@ _ryo_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    cmds="web menu dashboard settings mode backup freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
+    cmds="web menu apis dashboard settings mode backup freehand fh models start stop model pull preset presets set comfy comfyui off game status st bench audit guard logs restart update doctor help"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds" -- "$cur") )

@@ -21,7 +21,7 @@ class AddonTests(unittest.TestCase):
 
     def test_default_bundle_and_repeat(self):
         addons.ensure_defaults()
-        self.assertEqual(len(addons.skills()), 9)
+        self.assertEqual(len(addons.skills()), 12)
         for name, text in addons.skills().items():
             self.assertTrue(text.startswith(f"---\nname: {name}\ndescription: "))
             self.assertEqual((self.debug.parents[1] / name / "SKILL.md").read_text(), text)
@@ -79,7 +79,7 @@ class AddonTests(unittest.TestCase):
         self.assertEqual(cli.main(["fh", "addons", "remove", "../other"]), 1)
         addons.sync("remove", "ryo-debug")
         self.assertFalse(self.debug.exists())
-        self.assertEqual(len(list(self.debug.parents[1].glob("*/SKILL.md"))), 8)
+        self.assertEqual(len(list(self.debug.parents[1].glob("*/SKILL.md"))), 11)
         self.assertEqual(freehand.read_config()["mcp_servers"], addons.servers())
 
     def test_new_bundle_refreshes_owned_skills(self):
@@ -108,3 +108,37 @@ class McpTests(unittest.TestCase):
             data = mcp.reply("ryo-system", {"id": 3, "method": "tools/call", "params": {"name": "resources"}})
         self.assertEqual(set(json.loads(data["result"]["content"][0]["text"])),
                          {"gpu", "disk_free_gb", "ram_total_gb", "ram_avail_gb"})
+
+
+class ExtensionTests(unittest.TestCase):
+    def test_assets_and_edits(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, HOME=home))
+        addons.sync("install", "unslop")
+        base = config.freehand_dir() / "skills/unslop"
+        doc = base / "references/signs.md"
+        self.assertTrue(doc.is_file())
+        self.assertTrue((base / "scripts/story.mjs").is_file())
+        self.assertEqual(len(list(base.glob("references/refs/*.webp"))), 5)
+        doc.write_text("custom")
+        addons.sync("remove", "unslop")
+        self.assertEqual(doc.read_text(), "custom")
+        self.assertFalse((base / "scripts/story.mjs").exists())
+
+    def test_catalog(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["apis", "weather", "--https", "--no-auth"]), 0)
+        self.assertIn("Open-Meteo", out.getvalue())
+        self.assertNotIn("Auth=apiKey", out.getvalue())
+
+    def test_context_mode_limits(self):
+        import hashlib
+        from ryo.context_mode import PACKAGE, SHA256, allowed
+        self.assertEqual(hashlib.sha256(PACKAGE.read_bytes()).hexdigest(), SHA256)
+        def call(name, **args):
+            return allowed({"method": "tools/call", "params": {"name": name, "arguments": args}})
+        self.assertTrue(call("ctx_index", content="example"))
+        self.assertTrue(call("ctx_search", queries=["example"]))
+        self.assertFalse(call("ctx_index", path="/etc/passwd"))
+        self.assertFalse(call("ctx_index", url="https://example.com"))
+        self.assertFalse(call("ctx_execute", code="pwd"))

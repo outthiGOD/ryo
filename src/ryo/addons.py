@@ -20,6 +20,9 @@ def skills():
         if "obra/superpowers" in text:
             text += f"\n<!--\n{license_text}\n-->\n"
         result[path.stem] = text
+    for name in ("unslop", "public-apis"):
+        path = BUNDLE / ("unslop/SKILL.md" if name == "unslop" else "public-apis.md")
+        result[name] = path.read_text(encoding="utf-8")
     return result
 
 
@@ -27,6 +30,7 @@ def servers():
     # The current directory may be an untrusted repository. Use isolated Python.
     local = {name: {"command": sys.executable, "args": ["-I", "-m", "ryo.mcp", name]}
              for name in ("ryo-system", "ryo-git")}
+    local["context-mode"] = {"command": sys.executable, "args": ["-I", "-m", "ryo.context_mode"]}
     return {**local, "context7": {"url": "https://mcp.context7.com/mcp"}}
 
 
@@ -57,6 +61,36 @@ def read_state():
             or not all(isinstance(item, str) for item in state.get("disabled", []))):
         raise ValueError("Повреждён файл настроек дополнений FreeHand")
     return state
+
+
+def unslop_assets(folder, owned, removing):
+    """Manage each bundled reference independently, including binary examples."""
+    source = BUNDLE / "unslop"
+    for src in source.rglob("*"):
+        if not src.is_file() or src.name == "SKILL.md":
+            continue
+        rel = src.relative_to(source)
+        target = folder / rel
+        key = "unslop/" + rel.as_posix()
+        if any((folder / p).is_symlink() for p in (rel, *rel.parents)):
+            continue
+        if target.exists():
+            if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != owned.get(key):
+                continue
+            if removing:
+                target.unlink()
+        if removing:
+            owned.pop(key, None)
+            continue
+        data = src.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if not target.exists() or digest != owned.get(key):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                staged = Path(tmp) / src.name
+                staged.write_bytes(data)
+                staged.replace(target)
+            owned[key] = digest
 
 
 def sync(action="auto", selection=None):
@@ -115,6 +149,8 @@ def sync(action="auto", selection=None):
             if exists and not managed:
                 rows.append(f"{name}: пользовательская версия сохранена")
                 continue
+            if name == "unslop":
+                unslop_assets(path.parent, owned, name in disabled)
             if name in disabled:
                 if managed:
                     if is_skill:

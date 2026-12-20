@@ -3,6 +3,7 @@
 _ryo() {
   local -a commands
   commands=(
+    'apis:Поиск публичных API'
     'dashboard:Панель управления' 'settings:Настройки' 'mode:Режим работы' 'backup:Копии настроек'
     'web:Открыть FreeHand Web'
     'menu:Интерактивное меню управления (fzf / wofi)'

@@ -79,9 +79,11 @@ NEED_PKGS=()
 for pkg in curl git python fzf xdg-utils openssl libnotify zenity; do
   pacman -Qi "$pkg" >/dev/null 2>&1 || NEED_PKGS+=("$pkg")
 done
+command -v node >/dev/null 2>&1 || NEED_PKGS+=(nodejs)
 if (( ${#NEED_PKGS[@]} > 0 )); then
   sudo pacman -S --needed --noconfirm "${NEED_PKGS[@]}"
 fi
+node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>24||a===24&&b>=15?0:1)' || warn "Context Mode требует Node.js 24.15 или новее"
 ok "Системные пакеты готовы"
 
 if ! command -v uv >/dev/null 2>&1; then
