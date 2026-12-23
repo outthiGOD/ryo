@@ -114,6 +114,18 @@ class TestCLI(unittest.TestCase):
         fh = json.loads(config.freehand_config_file().read_text(encoding="utf-8"))
         self.assertEqual(fh["request_extra"]["temperature"], 0.6)
 
+    def test_set_uses_supplied_endpoint_without_reloading_presets(self) -> None:
+        base = "http://127.0.0.1:11434/inference/v1"
+        cfg = {"general": {"magnitude_url": base}}
+        for key, value in (("temp", "0.6"), ("effort", "high")):
+            with self.subTest(key=key), redirect_stdout(io.StringIO()), mock.patch.object(
+                cli, "load_config_safe", wraps=config.load_config_safe
+            ) as reload_config:
+                self.assertEqual(cli.cmd_set(cfg, [key, value]), 0)
+                fh = json.loads(config.freehand_config_file().read_text())
+                self.assertEqual(fh["api_base"], base)
+                reload_config.assert_not_called()
+
     def test_audit_limit_zero_and_missing_exit_code(self) -> None:
         """FUN-018 & FUN-019: -n 0 rejected; missing exit_code does not print ERR None."""
         config.state_dir().mkdir(parents=True, exist_ok=True)

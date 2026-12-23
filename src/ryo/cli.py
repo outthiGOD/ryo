@@ -1076,9 +1076,7 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
         try:
             with freehand.config_lock():
                 fh_cfg = freehand.read_config()
-                _c0, _ = load_config_safe()
-                _base = freehand.local_base(_c0)
-                target, cid, applied = freehand.connection_target(fh_cfg, _base)
+                target, cid, applied = freehand.connection_target(fh_cfg, freehand.local_base(cfg))
                 req_extra = target.setdefault("request_extra", {})
                 if not isinstance(req_extra, dict):
                     req_extra = {}
@@ -1099,9 +1097,7 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
         try:
             with freehand.config_lock():
                 fh_cfg = freehand.read_config()
-                _c0, _ = load_config_safe()
-                _base = freehand.local_base(_c0)
-                target, cid, applied = freehand.connection_target(fh_cfg, _base)
+                target, cid, applied = freehand.connection_target(fh_cfg, freehand.local_base(cfg))
                 freehand.apply_qwen4_effort(target, val)
                 if basalt.selected() and val in ("off", "none"):
                     target["request_extra"]["reasoning_effort"] = "none"

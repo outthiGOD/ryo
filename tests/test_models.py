@@ -53,6 +53,45 @@ class TestModelsInventory(unittest.TestCase):
         self.assertEqual(inv[0]["downloaded"], 4_000_000)
         self.assertEqual(inv[0]["total"], 4_000_000)
 
+    def test_inventory_skips_disk_when_cli_reports_transfers(self) -> None:
+        entries = [
+            {"modelId": "first", "acquisitionState": {"_tag": "Installed", "installation": {"installedBytes": 91}}},
+            {"modelId": "second", "acquisitionState": {"_tag": "Installing", "progress": {"completedBytes": 0}}},
+        ]
+        with mock.patch.object(magnitude, "cli_models", return_value=entries), mock.patch.object(
+            magnitude, "magnitude_models_dir"
+        ) as directory:
+            inv = magnitude.models_inventory()
+        self.assertEqual([row["downloaded"] for row in inv], [91, 0])
+        directory.assert_not_called()
+
+    def test_inventory_counts_overlapping_matches_once_per_file_and_model(self) -> None:
+        self._write_files({"prefix-ALPHA-beta-alpha.gguf": 11, "beta.gguf": 7, "other.bin": 5})
+        entries = [
+            {"id": "hf:alpha/beta"},
+            {"id": "alpha-beta"},
+            {"id": "beta", "acquisitionState": {"_tag": "Installed", "installation": {"installedBytes": 91}}},
+            {"id": "lpha"},
+            {"id": "missing"},
+        ]
+        with mock.patch.object(magnitude, "cli_models", return_value=entries):
+            inv = magnitude.models_inventory()
+        self.assertEqual([row["id"] for row in inv], [m["id"] for m in entries])
+        self.assertEqual([row["downloaded"] for row in inv], [18, 11, 91, 11, None])
+
+    def test_inventory_skips_unrelated_files_before_stat(self) -> None:
+        entries = [{"id": f"model-{i:04d}"} for i in range(100)]
+        unrelated = mock.Mock()
+        unrelated.name = "other.bin"
+        with mock.patch.object(magnitude, "cli_models", return_value=entries), mock.patch.object(
+            magnitude, "magnitude_models_dir"
+        ) as directory:
+            directory.return_value.rglob.return_value = [unrelated]
+            inv = magnitude.models_inventory()
+        self.assertEqual(len(inv), len(entries))
+        directory.return_value.rglob.assert_called_once_with("*")
+        unrelated.stat.assert_not_called()
+
     def test_inventory_downloading_state(self) -> None:
         self._write_files({"Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf": 1_000_000})
         entries = [

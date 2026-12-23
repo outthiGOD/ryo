@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import stat
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -451,38 +452,65 @@ def download_state(model_ref: str) -> str | None:
     return None if st == "unknown" else st
 
 
+def _inventory_disk_sizes(by_segment: dict[str, set[str]]) -> dict[str, int]:
+    """Match filename substrings against all fallback models in one traversal."""
+    if not by_segment:
+        return {}
+    lengths = sorted({len(segment) for segment in by_segment})
+    sizes: dict[str, int] = {}
+    try:
+        for path in magnitude_models_dir().rglob("*"):
+            name = path.name.lower()
+            # A file may match several segments of one model, or several models.
+            matches: set[str] = set()
+            for width in lengths:
+                if width > len(name):
+                    break
+                for start in range(len(name) - width + 1):
+                    if ids := by_segment.get(name[start:start + width]):
+                        matches.update(ids)
+            if not matches:
+                continue
+            try:
+                details = path.stat()
+            except OSError:
+                continue
+            if stat.S_ISREG(details.st_mode):
+                for mid in matches:
+                    sizes[mid] = sizes.get(mid, 0) + details.st_size
+    except OSError:
+        pass
+    return sizes
+
+
 def models_inventory() -> list[dict[str, Any]]:
     """
     Installed models with on-disk sizes and load state (single disk scan):
       [{"id", "loaded", "state": loaded|downloading|ready|unknown, "downloaded": bytes, "total": bytes|None}]
     """
-    root = magnitude_models_dir()
-    disk_files: list[tuple[str, int]] = []
-    if root.is_dir():
-        try:
-            for p in root.rglob("*"):
-                if p.is_file():
-                    try:
-                        disk_files.append((p.name.lower(), p.stat().st_size))
-                    except OSError:
-                        continue
-        except OSError:
-            pass
-
-    inv: list[dict[str, Any]] = []
+    entries = []
+    by_segment: dict[str, set[str]] = {}
     for m in cli_models():
         if not isinstance(m, dict):
             continue
         mid = str(m.get("id") or m.get("modelId") or m.get("name") or "")
         if not mid:
             continue
-        if transfer := acquisition_progress(m):
+        transfer = acquisition_progress(m)
+        entries.append((m, mid, transfer))
+        if not transfer:
+            for segment in _ref_segments(mid):
+                by_segment.setdefault(segment, set()).add(mid)
+
+    disk_sizes = _inventory_disk_sizes(by_segment)
+    inv: list[dict[str, Any]] = []
+    for m, mid, transfer in entries:
+        if transfer:
             loaded = _entry_is_loaded(m)
             inv.append({"id": mid, "loaded": loaded, "state": "loaded" if loaded else transfer["state"],
                         "downloaded": transfer["downloaded"], "total": transfer["total"]})
             continue
-        segs = _ref_segments(mid)
-        downloaded = sum(sz for name, sz in disk_files if any(s in name for s in segs))
+        downloaded = disk_sizes.get(mid)
         sizes = [v for v in _collect_num_fields(m, ("size", "bytes", "total", "length")) if v > 1_000_000]
         total = max(sizes) if sizes else None
         status = str(m.get("status") or m.get("state") or "").lower()
