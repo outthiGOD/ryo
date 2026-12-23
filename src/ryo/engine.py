@@ -238,7 +238,7 @@ def install_magnitude():
     """Use the publisher's CLI-only installer and keep an existing user unit."""
     if not config.find_bin("magnitude"):
         config.info("Скачиваю официальный установщик Magnitude…")
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=config.temporary_dir()) as tmp:
             installer = Path(tmp) / "install.sh"
             subprocess.run(["curl", "--fail", "--location", "--proto", "=https", "--retry", "3",
                             "--output", str(installer), "https://magnitude.dev/install.sh"], check=True)

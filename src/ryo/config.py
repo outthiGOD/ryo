@@ -74,6 +74,13 @@ def extra_rules_file() -> Path:
     return config_dir() / "guard-extra.txt"
 
 
+def temporary_dir() -> Path:
+    """Private, project-owned root for disposable downloads/extracted runtime files."""
+    root = Path.home() / ".cache" / "ryo" / "tmp"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return root
+
+
 def state_dir() -> Path:
     return Path.home() / ".local" / "state" / "ryo"
 
@@ -182,7 +189,7 @@ def load_state() -> dict[str, Any]:
 
 def _write_private(path: Path, data: bytes) -> None:
     """Stage each write separately, without opening a shared or pre-existing temp file."""
-    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=path.parent) as tmp:
         staged = Path(tmp) / path.name
         staged.touch(mode=0o600)
         staged.write_bytes(data)
@@ -317,7 +324,7 @@ def set_security_level(level: str) -> None:
         raise ValueError(level)
     root = config_dir()
     root.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+    with tempfile.NamedTemporaryFile(prefix="ryo-tmp-", dir=root, delete=False) as tmp:
         path = Path(tmp.name)
         try:
             tmp.write((level + "\n").encode())

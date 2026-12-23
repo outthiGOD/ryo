@@ -51,7 +51,7 @@ def fingerprint(item):
 
 def write(path: Path, text: str):
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=path.parent) as tmp:
         staged = Path(tmp) / path.name
         staged.touch(mode=0o600)
         staged.write_text(text, encoding="utf-8")
@@ -92,7 +92,7 @@ def unslop_assets(folder, owned, removing):
         digest = hashlib.sha256(data).hexdigest()
         if not target.exists() or digest != owned.get(key):
             target.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=target.parent) as tmp:
                 staged = Path(tmp) / src.name
                 staged.write_bytes(data)
                 staged.replace(target)

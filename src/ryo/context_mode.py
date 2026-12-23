@@ -1,12 +1,15 @@
 """Expose the local indexing subset of Context Mode to FreeHand over MCP stdio."""
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 from pathlib import Path
+
+from . import config
 
 PACKAGE = Path(__file__).with_name("vendor") / "context-mode-2.2.22.tgz"
 SHA256 = "d264c6c7fe0b3fdbca9d2c135ddef6169b2de44ffcec4dc3e8eb1e12b5470e51"
@@ -62,6 +65,16 @@ def bridge(proc):
             break
 
 
+def data_environment():
+    """Keep ryo's default index separate from other editors' Context Mode data."""
+    env = os.environ.copy()
+    if not env.get("CONTEXT_MODE_DATA_DIR"):
+        root = config.state_dir() / "context-mode"
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        env["CONTEXT_MODE_DATA_DIR"] = str(root)
+    return env
+
+
 def main():
     node = shutil.which("node")
     if not node or subprocess.run([node, "-e", "const [a,b]=process.versions.node.split('.').map(Number);"
@@ -69,13 +82,13 @@ def main():
         raise SystemExit("Context Mode requires Node.js >= 24.15.0")
     if hashlib.sha256(PACKAGE.read_bytes()).hexdigest() != SHA256:
         raise SystemExit("Context Mode checksum mismatch")
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=config.temporary_dir()) as tmp:
         script = Path(tmp) / "server.mjs"
         with tarfile.open(PACKAGE) as archive:
             script.write_bytes(archive.extractfile("package/server.mjs").read())
         # The OpenCode adapter resolves projects from the caller's working directory.
         with subprocess.Popen([node, str(script), "--agent", "opencode"], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
+                              stdout=subprocess.PIPE, text=True, encoding="utf-8", env=data_environment()) as proc:
             bridge(proc)
 
 

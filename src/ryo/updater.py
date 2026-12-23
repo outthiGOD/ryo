@@ -34,7 +34,7 @@ def update(rollback=False):
     app, previous = base / "ryo", base / "ryo.previous"
     if not shutil.which("uv") or not app.is_dir() or version(app) != __version__:
         raise ValueError("Нужна стандартная установка через install.sh и uv")
-    with (base / ".ryo-update.lock").open("a") as lock, tempfile.TemporaryDirectory(dir=base) as tmp:
+    with (base / ".ryo-update.lock").open("a") as lock, tempfile.TemporaryDirectory(prefix="ryo-tmp-update-", dir=base) as tmp:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         work = Path(tmp)
         stage = work / "staged"

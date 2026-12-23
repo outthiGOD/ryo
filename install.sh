@@ -224,7 +224,9 @@ step "7/10 Настройка /etc/sudoers.d/90-ryo для $(whoami)"
 if (( SKIP_SUDOERS == 1 )); then
   warn "Пропущено (--skip-sudoers)"
 else
-  SUDOERS_TMP="$(mktemp)"
+  mkdir -p -m 700 "$HOME/.cache/ryo/tmp"
+  SUDOERS_TMP="$(mktemp "$HOME/.cache/ryo/tmp/ryo-tmp-sudoers.XXXXXX")"
+  trap 'rm -f -- "$SUDOERS_TMP"' EXIT
   ME="$(whoami)"
   if (( FULL_SUDO == 1 )); then
     warn "Включён --full-sudo: NOPASSWD: ALL (используй на свой риск)"
@@ -258,6 +260,7 @@ EOF
     fail "Проверка visudo не пройдена — sudoers не изменён"
   fi
   rm -f "$SUDOERS_TMP"
+  trap - EXIT
 fi
 
 # -----------------------------------------------------------------------------

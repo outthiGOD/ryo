@@ -156,9 +156,8 @@ class Regressions(unittest.TestCase):
         self.assertEqual(path.read_text(), ambiguous)
 
     def run_uninstall_config(self):
-        script = (Path(__file__).resolve().parents[1] / "uninstall.sh").read_text()
-        block = script.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-        subprocess.run([sys.executable, "-c", block], check=True, capture_output=True)
+        from ryo.uninstall import clean_integration
+        clean_integration(self.home)
 
     def test_uninstall_preserves_private_config_and_ignores_staging_link(self):
         path = config.freehand_config_file()

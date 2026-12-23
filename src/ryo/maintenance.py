@@ -50,7 +50,7 @@ def snapshot() -> str:
     root = snapshots()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
+    with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=root) as tmp:
         folder = Path(tmp)
         hashes = {}
         for name, path in targets().items():
@@ -83,7 +83,7 @@ def restore(stamp: str) -> None:
         print("Копия перед восстановлением:", snapshot())
     for path, data in files.items():
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=path.parent) as tmp:
             staged = Path(tmp) / path.name
             staged.touch(mode=0o600)
             staged.write_bytes(data)

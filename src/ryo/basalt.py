@@ -133,7 +133,7 @@ def install(*, complete=False):
     root().mkdir(parents=True, exist_ok=True)
     dest = root() / RELEASE
     if not binary().is_file():
-        with tempfile.TemporaryDirectory(dir=root()) as tmp:
+        with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=root()) as tmp:
             archive = Path(tmp) / "basalt.tar.gz"
             download(URL, archive, SHA256)
             with tarfile.open(archive) as tar:
@@ -178,7 +178,7 @@ TimeoutStopSec=45
 
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=path.parent) as tmp:
         stage = Path(tmp) / "new"
         stage.touch(mode=0o600)
         stage.write_text(text, encoding="utf-8")
@@ -216,7 +216,7 @@ def configure(path):
              "ram-reserve-mib": 4096, "ple-io": "direct", "vision": "dynamic", "drafter": "mtp"}
     data = {"version": 2, "models": [entry], "server": {"host": HOST, "port": PORT}}
     text = json.dumps(data, indent=2) + "\n"
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix="ryo-tmp-", dir=config.temporary_dir()) as tmp:
         pending = Path(tmp) / "basalt.json"
         pending.write_text(text)
         subprocess.run([binary(), "config", "check", pending], check=True)
