@@ -19,12 +19,17 @@ warn() { :; }
 python3() { echo 100; }
 ryo() { echo "called $*"; }
 """
+        # A file gives the installer a real BASH_SOURCE[0] on every Bash version.
+        installer = Path(home) / "install.sh"
+        installer.write_text(parser + stubs + model)
         for args in ([], ["--skip-model"], ["--skip-comfy"], ["--with-model"],
                      ["--with-model", "--skip-model"], ["--skip-model", "--with-model"]):
             with self.subTest(args=args):
-                proc = subprocess.run(["bash", "-c", parser + stubs + model, "install.sh", *args],
+                proc = subprocess.run(["bash", installer, *args],
                                       env=dict(os.environ, HOME=home), capture_output=True, text=True, stdin=subprocess.DEVNULL)
                 self.assertEqual(proc.returncode, int(len(args) == 2), proc.stderr)
+                self.assertEqual(proc.stderr.strip(), "Флаги --with-model и --skip-model несовместимы."
+                                 if len(args) == 2 else "")
                 calls = [s for s in proc.stdout.splitlines() if s.startswith("called ")]
                 if args == ["--with-model"]:
                     self.assertEqual(len(calls), 2)
