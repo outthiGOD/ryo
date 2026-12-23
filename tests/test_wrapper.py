@@ -58,10 +58,9 @@ except KeyboardInterrupt:
 
             proc.send_signal(signal.SIGTERM)
             ret = proc.wait(timeout=5)
-            if proc.stdout:
-                proc.stdout.close()
-            if proc.stderr:
-                proc.stderr.close()
+            stdout, stderr = proc.communicate(timeout=5)
+            self.assertNotIn("testtok999", stdout + stderr)
+            self.assertIn("Freehand 0.1.5", stdout)
             self.assertEqual(ret, 0)
             self.assertTrue(marker.is_file())
             self.assertEqual(marker.read_text(encoding="utf-8"), "GRACEFUL_SIGINT")

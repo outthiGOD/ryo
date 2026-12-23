@@ -140,6 +140,13 @@ def _format_gpu_short(gpu: dict[str, Any] | None) -> tuple[str, str]:
 # Subcommands
 # ---------------------------------------------------------------------------
 
+def _magnitude_setting(args: list[str]) -> None:
+    result = run_cmd(args)
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "").strip()[-300:]
+        raise ValueError(f"Ошибка настройки Magnitude ({' '.join(args[1:3])}): {detail}")
+
+
 def magnitude_load_model(model_id: str, ctx: str, drafter: str | None = None) -> str | None:
     """
     Apply context/drafter and load *model_id*.
@@ -147,9 +154,12 @@ def magnitude_load_model(model_id: str, ctx: str, drafter: str | None = None) ->
     Returns None on success, or a human-readable problem description on failure.
     """
     mbin = magnitude.mag_bin()
-    run_cmd([mbin, "models", "context", model_id, ctx])
-    if drafter:
-        run_cmd([mbin, "models", "drafter", model_id, str(drafter)])
+    try:
+        _magnitude_setting([mbin, "models", "context", model_id, ctx])
+        if drafter:
+            _magnitude_setting([mbin, "models", "drafter", model_id, str(drafter)])
+    except ValueError as exc:
+        return str(exc)
 
     prog = magnitude.download_progress(model_id)
     if prog["state"] == "downloading":
@@ -287,7 +297,7 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
 
     general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     vram_reserve = str(preset.get("vram_reserve", general.get("default_vram_reserve", "2G")))
-    run_cmd([magnitude.mag_bin(), "memory", "set", "--vram-reserve", vram_reserve])
+    _magnitude_setting([magnitude.mag_bin(), "memory", "set", "--vram-reserve", vram_reserve])
 
     model_id = magnitude.resolve_model_id(cfg, preset.get("model_match"))
     ctx = str(preset.get("context", "128k"))
@@ -295,11 +305,11 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
         if load_model:
             problem = magnitude_load_model(model_id, ctx, preset.get("drafter"))
             if problem:
-                warn(problem)
+                raise ValueError(problem)
         else:
-            run_cmd([magnitude.mag_bin(), "models", "context", model_id, ctx])
+            _magnitude_setting([magnitude.mag_bin(), "models", "context", model_id, ctx])
             if preset.get("drafter"):
-                run_cmd([magnitude.mag_bin(), "models", "drafter", model_id, str(preset["drafter"])])
+                _magnitude_setting([magnitude.mag_bin(), "models", "drafter", model_id, str(preset["drafter"])])
     else:
         warn(
             f"Модель по шаблону '{preset.get('model_match')}' не найдена в Magnitude.\n"
@@ -415,9 +425,6 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
         systemd.restart(SVC_FREEHAND)
         ok("FreeHand Web перезапущен.")
         return 0
-
-    if action == "status":
-        return cmd_status(cfg, [])
 
     if action == "use":
         sel = rest[0] if rest else None
@@ -598,7 +605,11 @@ def cmd_models(cfg: dict[str, Any], args: list[str]) -> int:
         # Точное совпадение или разрешение неоднозначности
         match = next((i for i in inv if i["id"] == target), None)
         if match is None:
-            match = next((i for i in inv if target.lower() in i["id"].lower()), None)
+            matches = [i for i in inv if target.lower() in i["id"].lower()]
+            if len(matches) > 1:
+                err(f"Несколько моделей соответствуют «{target}». Укажи точный ID из ryo models list.")
+                return 1
+            match = matches[0] if matches else None
         if match is None:
             err(f"Модель не найдена: {target}")
             return 1
@@ -861,11 +872,12 @@ def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
 
     vram_reserve = str(preset.get("vram_reserve", general.get("default_vram_reserve", "2G")))
     ctx = str(preset.get("context", "128k"))
-    run_cmd([magnitude.mag_bin(), "memory", "set", "--vram-reserve", vram_reserve])
+    _magnitude_setting([magnitude.mag_bin(), "memory", "set", "--vram-reserve", vram_reserve])
 
     problem = magnitude_load_model(target, ctx, preset.get("drafter"))
     if problem:
-        warn(problem)
+        err(problem)
+        return 1
 
     try:
         freehand.sync_preset(cfg, preset, target)
@@ -875,10 +887,7 @@ def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
 
     state["active_model"] = target
     save_state(state)
-    if problem:
-        ok(f"Модель прописана в FreeHand: {target} (контекст {ctx}); загрузка завершится в фоне.")
-    else:
-        ok(f"Модель активна и прописана в FreeHand: {target} (контекст {ctx})")
+    ok(f"Модель активна и прописана в FreeHand: {target} (контекст {ctx})")
     info("Изменения применятся к новым беседам в FreeHand Web.")
     notify.send("ryo — модель загружена", f"{target} ({ctx})")
     return 0

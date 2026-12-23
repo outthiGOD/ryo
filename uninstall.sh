@@ -30,7 +30,7 @@ fi
 
 echo "==> Очистка хуков ryo из ~/.freehand/config.json и блока ryo из AGENTS.md..."
 python3 - <<'PY'
-import json, os, re
+import json, os, re, shlex, tempfile
 from pathlib import Path
 
 fh_dir = Path.home() / ".freehand"
@@ -45,11 +45,18 @@ if cfg_path.is_file():
         markers = ("ryo-guard", "ryo.guard", "ryo-audit", "ryo.audit")
 
         def is_ryo(entry):
-            if isinstance(entry, str):
-                return any(m in entry for m in markers)
-            if isinstance(entry, dict) and isinstance(entry.get("command"), str):
-                return any(m in entry["command"] for m in markers)
-            return False
+            command = entry.get("command") if isinstance(entry, dict) else entry
+            try:
+                parts = shlex.split(command) if isinstance(command, str) else []
+            except ValueError:
+                return False
+            if len(parts) == 1:
+                return Path(parts[0]).name in markers
+            if len(parts) >= 2 and parts[0] == "env" and parts[1].startswith("PYTHONPATH="):
+                parts = parts[2:]
+            return (len(parts) >= 3 and parts[-2] == "-m" and parts[-1] in markers
+                    and parts[1:-2] in ([], ["-P"])
+                    and bool(re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(parts[0]).name)))
 
         changed = False
         for ev in ("pre_bash", "post_bash"):
@@ -68,17 +75,20 @@ if cfg_path.is_file():
         if changed:
             if not hooks:
                 data.pop("hooks", None)
-            tmp = cfg_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, cfg_path)
+            with tempfile.TemporaryDirectory(dir=fh_dir) as folder:
+                tmp = Path(folder) / "config.json"
+                tmp.touch(mode=0o600)
+                tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                os.replace(tmp, cfg_path)
 
 agents_path = fh_dir / "AGENTS.md"
 if agents_path.is_file():
-    txt = agents_path.read_text(encoding="utf-8", errors="replace")
-    if "<!-- ryo:begin -->" in txt and "<!-- ryo:end -->" in txt:
-        cleaned = re.sub(r"\n*<!-- ryo:begin -->.*?<!-- ryo:end -->\n*", "\n", txt, flags=re.DOTALL).strip()
+    txt = agents_path.read_bytes().decode("utf-8", "surrogateescape")
+    begin, end = "<!-- ryo:begin -->", "<!-- ryo:end -->"
+    if txt.count(begin) == txt.count(end) == 1 and txt.index(begin) < txt.index(end):
+        cleaned = re.sub(r"(?:(?<!\r)\n)?<!-- ryo:begin -->.*?<!-- ryo:end -->(?:\r?\n\Z)?", "", txt, flags=re.DOTALL)
         if cleaned:
-            agents_path.write_text(cleaned + "\n", encoding="utf-8")
+            agents_path.write_bytes(cleaned.encode("utf-8", "surrogateescape"))
         else:
             agents_path.unlink(missing_ok=True)
 PY

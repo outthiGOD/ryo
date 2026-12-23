@@ -54,9 +54,15 @@ def select(name):
 def selected_download():
     if not systemd.is_active(MAG):
         return False
-    return any(isinstance(item, dict) and magnitude._state_from_signals(
-        str(item.get("status") or item.get("state") or "")) == "downloading"
-        for item in magnitude.cli_models())
+    for item in magnitude.cli_models():
+        if not isinstance(item, dict):
+            continue
+        status = str(item.get("status") or item.get("state") or "")
+        values = magnitude._collect_num_fields(item, ("progress", "percent"))
+        percent = max((v for v in values if 0 <= v <= 100), default=None)
+        if magnitude._state_from_signals(status, percent) == "downloading":
+            return True
+    return False
 
 
 def validate(cfg, name):

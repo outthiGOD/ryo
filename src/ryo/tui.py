@@ -328,7 +328,7 @@ def interactive(view, item):
 
 def run_command(view, item):
     """Stream plain CLI output in the alternate screen without interpreting escape sequences."""
-    process = subprocess.Popen([sys.executable, "-u", "-m", "ryo.cli", *item.args],
+    process = subprocess.Popen([sys.executable, "-P", "-u", "-m", "ryo.cli", *item.args],
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=True,
                                env=dict(os.environ, NO_COLOR="1", PYTHONIOENCODING="utf-8"))

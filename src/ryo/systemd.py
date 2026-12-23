@@ -32,8 +32,11 @@ def start(unit: str) -> None:
 
 
 def stop(unit: str) -> None:
-    if available():
-        run_cmd(["systemctl", "--user", "stop", unit])
+    if not available():
+        raise ValueError("`systemctl` не найден — systemd --user недоступен.")
+    result = run_cmd(["systemctl", "--user", "stop", unit])
+    if result.returncode:
+        raise ValueError(f"Не удалось остановить {unit}: {result.stderr.strip()}")
 
 
 def restart(unit: str) -> None:

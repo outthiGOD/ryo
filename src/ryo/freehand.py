@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import re
 import shlex
 import shutil
@@ -19,7 +18,9 @@ except ImportError:
 
 from ryo import basalt, systemd
 from ryo.config import (
+    MIN_CONTEXT_TOKENS,
     SVC_FREEHAND,
+    _write_private,
     find_bin,
     freehand_agents_file,
     freehand_config_file,
@@ -114,8 +115,6 @@ def switch_engine(cfg, model):
     base = local_base(cfg)
     with config_lock():
         data = read_config()
-        if "connections" in data and not isinstance(data["connections"], dict):
-            raise FreeHandConfigError("Некорректный список подключений FreeHand")
         cid = _ensure_ryo_profile(data, base)
         profiles = data["connections"]
         active = data.get("active_connection")
@@ -147,7 +146,7 @@ def switch_engine(cfg, model):
 
 def _resize_compaction(data):
     ctx = data.get("context_window")
-    if isinstance(ctx, int) and ctx >= 8192:
+    if isinstance(ctx, int) and ctx >= MIN_CONTEXT_TOKENS:
         compaction = data.setdefault("compaction", {})
         if isinstance(compaction, dict):
             compaction.update(compute_compaction(ctx, enabled=compaction.get("enabled", True)))
@@ -166,13 +165,19 @@ def connection_target(fh_cfg: dict[str, Any], ryo_base: str) -> tuple[dict[str, 
     active = fh_cfg.get("active_connection")
     active_conf = profiles.get(active, {}).get("config") if isinstance(active, str) else None
     foreign_active = bool(active) and active != cid and not _is_ryo_connection(active_conf, ryo_base)
+    if not active and fh_cfg.get("provider"):
+        foreign_active = not _is_ryo_connection(fh_cfg, ryo_base)
     if foreign_active:
         conf = profiles[cid].get("config")
         if not isinstance(conf, dict):
             conf = {}
             profiles[cid]["config"] = conf
-        return conf, cid, False
-    return fh_cfg, cid, True
+    else:
+        conf = fh_cfg
+    conf.setdefault("provider", "openai-chat")
+    conf.setdefault("api_base", ryo_base)
+    conf.setdefault("auth", "none")
+    return conf, cid, not foreign_active
 
 
 def finish_connection_update(fh_cfg: dict[str, Any], cid: str, applied_to_flat: bool) -> None:
@@ -219,7 +224,7 @@ def compute_compaction(
     Single canonical compaction formula shared by `sync_preset` and `update_context`.
     Guarantees the FreeHand invariant: `threshold_tokens + reserve_tokens <= ctx_tokens`.
     """
-    reserve = min(16384, max(4096, int(ctx_tokens * 0.15)))
+    reserve = min(16384, max(4096, int(ctx_tokens * 0.15)), ctx_tokens - 2048)
     max_effective = max(1024, ctx_tokens - reserve)
     raw_threshold = preset_threshold if preset_threshold is not None else int(ctx_tokens * 0.80)
     threshold = min(raw_threshold, max_effective)
@@ -254,6 +259,14 @@ def read_config() -> dict[str, Any]:
             f"{path} должен содержать JSON-объект ({{...}}), получено {type(data).__name__}. "
             "Исправь файл вручную — ryo ничего не перезаписывал."
         )
+    profiles = data.get("connections", {})
+    active = data.get("active_connection")
+    if active is not None and not isinstance(active, str):
+        raise FreeHandConfigError("Некорректный идентификатор активного подключения FreeHand")
+    if not isinstance(profiles, dict) or any(
+        not isinstance(p, dict) or not isinstance(p.get("config", {}), dict) for p in profiles.values()
+    ):
+        raise FreeHandConfigError("Некорректный список подключений FreeHand")
     return data
 
 
@@ -263,16 +276,10 @@ def write_config(fh_cfg: dict[str, Any]) -> None:
     if path.is_file():
         bak = path.with_suffix(".json.bak")
         try:
-            shutil.copy2(path, bak)
-            os.chmod(bak, 0o600)
+            _write_private(bak, path.read_bytes())
         except OSError:
             pass
-    tmp = path.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(fh_cfg, indent=2, ensure_ascii=False) + "\n")
-    os.replace(tmp, path)
-    os.chmod(path, 0o600)
+    _write_private(path, (json.dumps(fh_cfg, indent=2, ensure_ascii=False) + "\n").encode())
 
 
 def _hook_cmd(bin_name: str, fallback_mod: str) -> str:
@@ -281,15 +288,22 @@ def _hook_cmd(bin_name: str, fallback_mod: str) -> str:
         return shlex.quote(found)
     # Self-contained fallback that always finds `ryo` even without PYTHONPATH in systemd env
     pkg_src = str(Path(__file__).resolve().parents[1])
-    return f"env PYTHONPATH={shlex.quote(pkg_src)} {shlex.quote(sys.executable)} -m {fallback_mod}"
+    return f"env PYTHONPATH={shlex.quote(pkg_src)} {shlex.quote(sys.executable)} -P -m {fallback_mod}"
 
 
 def _is_ryo_hook(entry: Any, marker: str) -> bool:
-    if isinstance(entry, str):
-        return marker in entry
-    if isinstance(entry, dict) and isinstance(entry.get("command"), str):
-        return marker in entry["command"]
-    return False
+    command = entry.get("command") if isinstance(entry, dict) else entry
+    try:
+        parts = shlex.split(command) if isinstance(command, str) else []
+    except ValueError:
+        return False
+    if len(parts) == 1:
+        return Path(parts[0]).name == marker
+    if len(parts) >= 2 and parts[0] == "env" and parts[1].startswith("PYTHONPATH="):
+        parts = parts[2:]
+    return (len(parts) >= 3 and parts[-2:] == ["-m", marker]
+            and parts[1:-2] in ([], ["-P"])
+            and bool(re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(parts[0]).name)))
 
 
 def _merge_hook(hooks: dict[str, Any], event: str, marker: str, new_spec: dict[str, Any]) -> None:
@@ -306,6 +320,11 @@ def _merge_hook(hooks: dict[str, Any], event: str, marker: str, new_spec: dict[s
     hooks[event] = kept
 
 
+def _valid_agents_block(text: str) -> bool:
+    return (text.count(AGENTS_BEGIN) == text.count(AGENTS_END) == 1
+            and text.index(AGENTS_BEGIN) < text.index(AGENTS_END))
+
+
 def _sync_agents_md(profile_text: str) -> None:
     """Update only the delimited `<!-- ryo:begin --> ... <!-- ryo:end -->` block in AGENTS.md."""
     agents_path = freehand_agents_file()
@@ -316,8 +335,11 @@ def _sync_agents_md(profile_text: str) -> None:
         agents_path.write_text(block + "\n", encoding="utf-8")
         return
 
-    current = agents_path.read_text(encoding="utf-8", errors="replace")
-    if AGENTS_BEGIN in current and AGENTS_END in current:
+    current = agents_path.read_bytes().decode("utf-8", "surrogateescape")
+    if AGENTS_BEGIN in current or AGENTS_END in current:
+        if not _valid_agents_block(current):
+            warn(f"Неоднозначные границы блока ryo в {agents_path}. Файл оставлен без изменений.")
+            return
         updated = re.sub(
             rf"{re.escape(AGENTS_BEGIN)}.*?{re.escape(AGENTS_END)}",
             lambda _m: block,
@@ -325,7 +347,7 @@ def _sync_agents_md(profile_text: str) -> None:
             count=1,
             flags=re.DOTALL,
         )
-        agents_path.write_text(updated, encoding="utf-8")
+        agents_path.write_bytes(updated.encode("utf-8", "surrogateescape"))
         return
 
     # Existing user AGENTS.md without markers: create one-time backup and append ryo block cleanly
@@ -335,8 +357,8 @@ def _sync_agents_md(profile_text: str) -> None:
             shutil.copy2(agents_path, backup)
         except OSError:
             pass
-    sep = "\n\n" if current.strip() else ""
-    agents_path.write_text(current.rstrip() + sep + block + "\n", encoding="utf-8")
+    sep = "\n" if current else ""
+    agents_path.write_bytes((current + sep + block + "\n").encode("utf-8", "surrogateescape"))
 
 
 def remove_ryo_integration() -> None:
@@ -371,16 +393,17 @@ def remove_ryo_integration() -> None:
 
         agents_path = freehand_agents_file()
         if agents_path.is_file():
-            current = agents_path.read_text(encoding="utf-8", errors="replace")
-            if AGENTS_BEGIN in current and AGENTS_END in current:
+            current = agents_path.read_bytes().decode("utf-8", "surrogateescape")
+            if _valid_agents_block(current):
+                # Only remove the separator and final newline added by _sync_agents_md.
                 cleaned = re.sub(
-                    rf"\n*{re.escape(AGENTS_BEGIN)}.*?{re.escape(AGENTS_END)}\n*",
-                    "\n",
+                    rf"(?:(?<!\r)\n)?{re.escape(AGENTS_BEGIN)}.*?{re.escape(AGENTS_END)}(?:\r?\n\Z)?",
+                    "",
                     current,
                     flags=re.DOTALL,
-                ).strip()
+                )
                 if cleaned:
-                    agents_path.write_text(cleaned + "\n", encoding="utf-8")
+                    agents_path.write_bytes(cleaned.encode("utf-8", "surrogateescape"))
                 else:
                     agents_path.unlink(missing_ok=True)
 
@@ -391,7 +414,9 @@ def is_configured_for_magnitude(cfg: dict[str, Any]) -> bool:
     except FreeHandConfigError:
         return False
     base = local_base(cfg)
-    return fh_cfg.get("provider") == "openai-chat" and str(fh_cfg.get("api_base", "")).rstrip("/") == base
+    return (fh_cfg.get("provider") == "openai-chat"
+            and str(fh_cfg.get("api_base", "")).rstrip("/") == base
+            and bool(fh_cfg.get("model") or fh_cfg.get("hooks")))
 
 
 def sync_preset(
@@ -481,6 +506,8 @@ def sync_preset(
             val = hooks.get(ev)
             if isinstance(val, list):
                 hooks[ev] = [it for it in val if not _is_ryo_hook(it, old_m)]
+            elif _is_ryo_hook(val, old_m):
+                hooks.pop(ev)
         _merge_hook(hooks, "pre_bash", "ryo-guard", {"command": _hook_cmd("ryo-guard", "ryo.guard"), "timeout_s": 45})
         _merge_hook(hooks, "post_bash", "ryo-audit", {"command": _hook_cmd("ryo-audit", "ryo.audit"), "timeout_s": 5})
         fh_cfg["hooks"] = hooks
@@ -573,7 +600,10 @@ def use_connection(selector: str) -> tuple[bool, str]:
                     or "chatgpt" in name.lower() or "gpt" in name.lower()
             return sel in name.lower() or sel in str(cid).lower()
 
-        found = next(((str(cid), p) for cid, p in profiles.items() if _match(cid, p)), None)
+        if selector in profiles and sel not in ("local", "ryo", "qwen", "basalt", "magnitude", "chatgpt", "gpt", "openai"):
+            found = (selector, profiles[selector])
+        else:
+            found = next(((str(cid), p) for cid, p in profiles.items() if _match(cid, p)), None)
         if found is None:
             avail = ", ".join(str(p.get("name") or cid) for cid, p in profiles.items() if isinstance(p, dict))
             return False, f"Подключение '{selector}' не найдено. Доступные: {avail or '—'}"
@@ -608,6 +638,8 @@ def ensure_web_running(cfg: dict[str, Any]) -> str:
                 return url
         time.sleep(0.25)
 
+    if not systemd.is_active(SVC_FREEHAND) or not systemd.port_open("127.0.0.1", port):
+        raise ValueError(f"FreeHand не запустился на порту {port}. Проверь ryo logs freehand.")
     res = run_cmd(["journalctl", "--user", "-u", SVC_FREEHAND, "-n", "40", "--no-pager"])
     m = re.findall(r"https?://(?:127\.0\.0\.1|localhost):\d+/\S*", res.stdout)
     if m:

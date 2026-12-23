@@ -199,13 +199,22 @@ def check_runtime(*, configured):
         raise ValueError(f"Basalt не готов к запуску. {detail}")
 
 
+def _require_gpu(*, configured):
+    gpu = hardware()
+    if not gpu:
+        # Surface the runtime diagnosis (e.g. NVML) before inferring incompatibility.
+        check_runtime(configured=configured)
+        raise ValueError("Не удалось прочитать данные GPU 0. Проверь nvidia-smi.")
+    return gpu
+
+
 def pull(tier):
     if not binary().is_file():
         raise ValueError("Сначала выполни ryo engine install basalt")
     if systemd.is_active(UNIT):
         raise ValueError("Сначала выполни ryo stop.")
     if tier == "auto":
-        gpu = hardware()
+        gpu = _require_gpu(configured=False)
         if gpu.get("capability") != "12.0" or gpu.get("driver", 0) < 580:
             raise ValueError("Автоподбор требует Blackwell sm_120 с драйвером R580+.")
         tier = recommend(gpu.get("vram_mib", 0))
@@ -236,8 +245,8 @@ def preflight():
     if not binary().is_file():
         raise ValueError("Сначала выполни ryo engine install basalt")
     check_pack(pack_path())
-    gpu = hardware()
-    if not gpu or gpu["capability"] != "12.0" or gpu["driver"] < 580:
+    gpu = _require_gpu(configured=True)
+    if gpu["capability"] != "12.0" or gpu["driver"] < 580:
         raise ValueError("Basalt требует Blackwell sm_120, драйвер R580+ и cuBLAS 13. Проверь nvidia-smi.")
     if not systemd.is_active(UNIT) and systemd.port_open(HOST, PORT):
         raise ValueError(f"Порт {PORT} уже занят.")

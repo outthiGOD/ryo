@@ -122,7 +122,7 @@ def load_config_safe() -> tuple[dict[str, Any], str | None]:
     try:
         with path.open("rb") as fh:
             raw = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return base, f"Ошибка чтения {path}: {exc}"
     if not isinstance(raw, dict):
         return base, f"Некорректный формат {path}: ожидается TOML-таблица."
@@ -131,6 +131,9 @@ def load_config_safe() -> tuple[dict[str, Any], str | None]:
         base["general"].update(gen)
     presets = raw.get("presets")
     if isinstance(presets, dict):
+        for name, preset in presets.items():
+            if not isinstance(preset, dict):
+                return base, f"Некорректный пресет {name} в {path}: ожидается таблица."
         base["presets"] = presets
     return base, None
 
@@ -164,15 +167,18 @@ def load_state() -> dict[str, Any]:
         return {}
 
 
+def _write_private(path: Path, data: bytes) -> None:
+    """Stage each write separately, without opening a shared or pre-existing temp file."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / path.name
+        staged.touch(mode=0o600)
+        staged.write_bytes(data)
+        staged.replace(path)
+
+
 def save_state(state: dict[str, Any]) -> None:
-    sdir = state_dir()
-    sdir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    sfile = state_file()
-    tmp = sfile.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(state, indent=2, ensure_ascii=False) + "\n")
-    os.replace(tmp, sfile)
+    state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+    _write_private(state_file(), (json.dumps(state, indent=2, ensure_ascii=False) + "\n").encode())
 
 
 def parse_context_tokens(raw: str | int | None) -> int | None:

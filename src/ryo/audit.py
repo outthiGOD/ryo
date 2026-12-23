@@ -103,10 +103,10 @@ def main() -> int:
             "exit_code": payload.get("exit_code"),
             "duration_s": payload.get("duration_s"),
         }
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            os.fchmod(fd, 0o600)
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        os.chmod(path, 0o600)
     except OSError:
         pass
     return 0

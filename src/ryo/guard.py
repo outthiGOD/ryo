@@ -479,7 +479,7 @@ def _check_single_stage(raw_stage: str, cwd: str, level: str) -> tuple[str | Non
     prog = Path(tokens[0]).name
     args = tokens[1:]
 
-    if prog == "ryo" and args[:2] in (["fh", "security"], ["freehand", "security"]) and len(args) > 2:
+    if prog == "ryo" and len(args) > 2 and args[0] in ("fh", "freehand", "settings") and args[1] == "security":
         return "Менять уровень защиты следует вручную в терминале.", nested
 
     # Nested shell invocations (`bash -c`, `sh -lc`, `eval`)
@@ -813,7 +813,7 @@ def _check_extra_rules(command: str) -> str | None:
 def _extract_subshell_payloads(command: str) -> list[str]:
     """Extract `$(bash -c ...)` / `$(sh -c ...)` inner strings for nested inspection."""
     payloads: list[str] = []
-    for m in re.finditer(r"\$\(\s*((?:[^()]*|[^()]*\([^()]*\)[^()]*)*)\)", command):
+    for m in re.finditer(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)", command):
         inner = m.group(1).strip()
         if inner:
             payloads.append(inner)
@@ -855,18 +855,17 @@ def _check_command(command: str, cwd: str | None, _depth: int, level: str) -> st
             return pipe_reason
 
         for st in stages:
+            st_reason, st_nested = _check_single_stage(st, cur_cwd, level)
+            if st_reason:
+                return st_reason
+            nested_to_check.extend(st_nested)
+
             # Track `cd <dir>` across chained commands (`cd / && sudo rm -rf home`)
             clean, _ = _extract_redirects(st)
             toks = _strip_wrappers(_tokenize(clean))
             if toks and Path(toks[0]).name == "cd":
                 target_cd = toks[1] if len(toks) > 1 and not toks[1].startswith("-") else _home_norm()
                 cur_cwd = _resolve_path(target_cd, cur_cwd)
-                continue
-
-            st_reason, st_nested = _check_single_stage(st, cur_cwd, level)
-            if st_reason:
-                return st_reason
-            nested_to_check.extend(st_nested)
 
     # Also inspect $(...) subshells containing nested shell calls
     for sub in _extract_subshell_payloads(command):
@@ -889,10 +888,10 @@ def _append_audit_secure(entry: dict) -> None:
     try:
         state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
         path = audit_log_file()
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            os.fchmod(fd, 0o600)
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        os.chmod(path, 0o600)
     except OSError:
         pass
 

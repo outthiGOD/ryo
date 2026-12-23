@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import urllib.error
@@ -13,6 +12,7 @@ from typing import Any
 from ryo import systemd
 from ryo.config import (
     SVC_MAGNITUDE,
+    _write_private,
     err,
     find_bin,
     info,
@@ -88,6 +88,8 @@ def _entry_is_loaded(entry: dict[str, Any]) -> bool:
     if entry.get("loaded") is True or entry.get("active") is True:
         return True
     status = str(entry.get("status") or entry.get("state") or "").strip().lower()
+    if status == "ready" and (entry.get("loaded") is False or entry.get("active") is False):
+        return False
     return status in ("loaded", "running", "active", "ready")
 
 
@@ -160,7 +162,10 @@ def stop_model(cfg: dict[str, Any] | None = None) -> None:
         return
     reachable = is_reachable(cfg) if cfg else systemd.port_open("127.0.0.1", 10100)
     if reachable:
-        run_cmd([b, "models", "stop"])
+        result = run_cmd([b, "models", "stop"])
+        if result.returncode:
+            detail = (result.stderr or result.stdout or "").strip()
+            raise ValueError(f"Не удалось выгрузить модель Magnitude: {detail}")
 
 
 def magnitude_models_dir() -> Path:
@@ -444,15 +449,15 @@ def set_idle_timeout(minutes: int) -> None:
     cfg_path = magnitude_config_file()
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
-    except (ValueError, OSError):
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         data = {}
+    except ValueError as exc:
+        raise ValueError(f"Некорректный JSON в {cfg_path}: {exc}") from exc
     if not isinstance(data, dict):
-        data = {}
+        raise ValueError(f"{cfg_path} должен содержать JSON-объект.")
     data["modelIdleTimeoutMinutes"] = minutes
-    tmp = cfg_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, cfg_path)
+    _write_private(cfg_path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode())
 
 
 def _parse_num(raw: str) -> float | None:
