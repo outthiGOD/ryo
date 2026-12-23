@@ -13,11 +13,12 @@ _ryo_completions() {
     fi
 
     case "$prev" in
-        engine) COMPREPLY=( $(compgen -W "list status recommend setup install configure pull use benchmark" -- "$cur") ) ;;
+        engine) COMPREPLY=( $(compgen -W "list status recommend setup install configure pull use off benchmark" -- "$cur") ) ;;
         setup|install|configure|pull|use)
             if [[ ${COMP_WORDS[1]} == engine ]]; then
                 local names=basalt
-                [[ $prev == use || $prev == setup || $prev == install ]] && names="magnitude basalt"
+                [[ $prev == setup || $prev == install ]] && names="magnitude basalt"
+                [[ $prev == use ]] && names="magnitude basalt off"
                 COMPREPLY=( $(compgen -W "$names" -- "$cur") )
             fi ;;
         preset|presets)

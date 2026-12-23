@@ -5,7 +5,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-from . import config
+from . import config, engine
 
 MODES = {"eco": "fast", "balanced": "chat", "coding": "agent", "deep": "deep"}
 SETTINGS = {
@@ -21,23 +21,28 @@ SETTINGS = {
 
 def settings(cfg, args):
     from . import cli
+    current = engine.current()
+    local = current != "off"
+    available = (SETTINGS if current == "magnitude" else
+                 {k: SETTINGS[k] for k in ("temp", "effort", "security", "preset")} if local else
+                 {"security": SETTINGS["security"]})
     if not args:
-        print("Защита:", config.security_level(), "  Пресеты:", ", ".join(cfg["presets"]))
-        for key, label in SETTINGS.items():
+        print("Защита:", config.security_level(), "  Пресеты:", ", ".join(cfg["presets"]) if local else "локальные отключены")
+        for key, label in available.items():
             print(f"{key:10} {label}")
         if not sys.stdin.isatty():
             return 0
         key = input("Параметр (Enter — назад): ").strip()
         if not key:
             return 0
-        if key not in SETTINGS:
-            raise ValueError("Неизвестный параметр")
+        if key not in available:
+            raise ValueError("Параметр недоступен в текущем режиме")
         value = input(SETTINGS[key] + ": ").strip()
         if not value:
             return 0
         args = [key, value]
-    if len(args) != 2 or args[0] not in SETTINGS:
-        raise ValueError("ryo settings [параметр значение]")
+    if len(args) != 2 or args[0] not in available:
+        raise ValueError("ryo settings [параметр значение]; локальные параметры требуют выбора движка")
     key, value = args
     if key == "security":
         return cli.cmd_freehand(cfg, ["security", value])
@@ -89,14 +94,17 @@ def meter(label, used, total, unit):
 
 def render(data, resources):
     gpu = data["gpu"] or {}
-    print("RYO  / ", data["version"], data.get("engine", "magnitude"), "  •  ", clean(data["preset"]), "  •  Защита:", data["security_level"])
+    local = data.get("engine", "magnitude") != "off"
+    engine_name = data.get("engine", "magnitude") if local else "Только FreeHand"
+    preset = clean(data["preset"]) if local else "Без локального пресета"
+    print("RYO  / ", data["version"], engine_name, "  •  ", preset, "  •  Защита:", data["security_level"])
     print("─" * 54)
     print(clean(gpu.get("name", "GPU недоступен")), " ", gpu.get("temp_c") or "—", "°C")
     print(meter("VRAM", gpu.get("vram_used_mib"), gpu.get("vram_total_mib"), "MiB"))
     ram, avail = resources["ram_total_gb"], resources["ram_avail_gb"]
     print(meter("RAM", ram - avail if None not in (ram, avail) else None, ram, "GiB"))
     print("   ".join(("● " if active else "○ ") + name for name, active in data["services"].items()))
-    print("Модель:", clean(data["loaded_model"] or "не загружена"))
+    print("Модель:", clean(data["loaded_model"] or "не загружена") if local else "Локальный движок отключён")
 
 
 def dashboard(cfg, args):
@@ -111,14 +119,14 @@ def dashboard(cfg, args):
         render(data, config.system_resources())
         if not live:
             return 0
-        print("\n1  Модели    2  Настройки    3  Диагностика    q  Выход")
+        print("\n1  Меню    2  Настройки    3  Диагностика    q  Выход")
         print("Введи номер и нажми Enter › ", end="", flush=True)
         if not select.select([sys.stdin], [], [], 3)[0]:
             continue
         choice = sys.stdin.readline()
         if not choice or choice.strip().lower() == "q":
             return 0
-        action = {"1": ["models"], "2": ["settings"], "3": ["doctor", "--deep"]}.get(choice.strip())
+        action = {"1": ["menu", "--plain"], "2": ["settings"], "3": ["doctor", "--deep"]}.get(choice.strip())
         if action:
             try:
                 cli.main(action)

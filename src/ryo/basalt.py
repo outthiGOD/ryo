@@ -53,7 +53,7 @@ def marker():
 
 
 def selected():
-    return marker().is_file()
+    return not config.engine_disabled() and marker().is_file()
 
 
 def hardware():
@@ -159,6 +159,7 @@ def install(*, complete=False):
     write(units / UNIT, f"""[Unit]
 Description=Basalt inference server for ryo
 ConditionPathExists=%h/.config/ryo/basalt-selected
+ConditionPathExists=!%h/.config/ryo/engine-off
 After=magnitude.service
 
 [Service]
@@ -291,6 +292,7 @@ def preflight():
 
 
 def start():
+    config.require_local_engine()
     if systemd.is_active(UNIT) and ready():
         return
     systemd.start(UNIT)

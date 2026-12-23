@@ -17,6 +17,8 @@ BASE = basalt.UNIT
 
 
 def current():
+    if config.engine_disabled():
+        return "off"
     return "basalt" if basalt.selected() else "magnitude"
 
 
@@ -39,6 +41,9 @@ def stop(unit):
 
 def unload(cfg):
     with lock():
+        if config.engine_disabled():
+            _stop_local_services()
+            return
         if basalt.selected():
             if systemd.is_active(BASE):
                 stop(BASE)
@@ -47,10 +52,65 @@ def unload(cfg):
 
 
 def select(name):
+    if name == "off":
+        basalt.write(config.engine_off_marker(), "off\n")
+        basalt.marker().unlink(missing_ok=True)
+        return
     if name == "basalt":
         basalt.write(basalt.marker(), "basalt\n")
-    else:
+    elif name == "magnitude":
         basalt.marker().unlink(missing_ok=True)
+    else:
+        raise ValueError(f"Неизвестный движок: {name}")
+    config.engine_off_marker().unlink(missing_ok=True)
+
+
+def _install_off_conditions():
+    """Existing installations may still have FreeHand Wants=magnitude.service.
+
+    Use a dedicated, ryo-owned drop-in rather than rewriting the user's unit or
+    disabling its boot preference. Conditions survive FreeHand restart/reboot.
+    """
+    units = Path.home() / ".config/systemd/user"
+    condition = "[Unit]\nConditionPathExists=!%h/.config/ryo/engine-off\n"
+    for unit in (MAG, BASE):
+        path = units / f"{unit}.d/91-ryo-engine-off.conf"
+        if path.is_file() and path.read_text(encoding="utf-8") == condition:
+            continue
+        basalt.write(path, condition)
+    result = config.run_cmd(["systemctl", "--user", "daemon-reload"], timeout=30)
+    if result.returncode:
+        raise ValueError("Не удалось обновить условия запуска локальных движков: " + result.stderr.strip())
+
+
+def _stop_local_services():
+    errors = []
+    for unit in (BASE, MAG):
+        # Stop installed units even while activating (is-active alone misses those).
+        state = config.run_cmd(["systemctl", "--user", "show", "--property=LoadState", "--value", unit], timeout=10)
+        if state.returncode or not state.stdout.strip():
+            errors.append(f"Не удалось проверить {unit}: {state.stderr.strip()}")
+        elif state.stdout.strip() != "not-found":
+            try:
+                stop(unit)
+            except (ValueError, OSError) as exc:
+                errors.append(str(exc))
+        # Also report unexpected active units, rather than hiding them in off mode.
+        if systemd.is_active(unit):
+            errors.append(f"{unit} остаётся активным")
+    if errors:
+        raise ValueError("Режим off сохранён, но остановка не подтверждена: " + "; ".join(errors)
+                         + ". Повтори ryo engine off после проверки сервисов.")
+
+
+def _disable_locked():
+    # No FreeHand config reads or writes; users choose their own subscription.
+    _install_off_conditions()
+    select("off")
+    _stop_local_services()
+    config.ok("Локальные движки отключены. FreeHand и ComfyUI не тронуты.")
+    config.info("Выбери внешнее подключение в FreeHand. Локальные профили и модели сохранены.")
+    return 0
 
 
 def selected_download():
@@ -107,12 +167,20 @@ class Snapshot:
 
 
 def snapshot():
-    mag = systemd.is_active(MAG)
-    return Snapshot(current(), mag, systemd.is_active(BASE), systemd.is_active(config.SVC_COMFYUI),
+    selected = current()
+    mag = selected != "off" and systemd.is_active(MAG)
+    base = selected != "off" and systemd.is_active(BASE)
+    return Snapshot(selected, mag, base, systemd.is_active(config.SVC_COMFYUI),
                     magnitude.loaded_model_name() if mag else None)
 
 
 def restore(cfg, prior):
+    if prior.selected == "off":
+        select("off")
+        _stop_local_services()
+        if prior.comfy and not systemd.is_active(config.SVC_COMFYUI):
+            systemd.start(config.SVC_COMFYUI)
+        return
     for unit, running in ((BASE, prior.basalt), (MAG, prior.magnitude)):
         if not running and systemd.is_active(unit):
             stop(unit)
@@ -131,6 +199,8 @@ def restore(cfg, prior):
 
 def switch(cfg, name, restart=False):
     with lock():
+        if name == "off":
+            return _disable_locked()
         return _switch_locked(cfg, name, restart=restart)
 
 
@@ -182,6 +252,7 @@ def install_magnitude():
         unit.parent.mkdir(parents=True, exist_ok=True)
         config._write_private(unit, b"""[Unit]
 Description=Magnitude Local LLM Inference Engine (ryo)
+ConditionPathExists=!%h/.config/ryo/engine-off
 After=network-online.target
 Wants=network-online.target
 
@@ -285,6 +356,7 @@ def setup(cfg, name):
 
 def compare(cfg, hint):
     with lock():
+        config.require_local_engine()
         for name in ("basalt", "magnitude"):
             validate(cfg, name)
         prior = snapshot()
@@ -318,25 +390,30 @@ def compare(cfg, hint):
 
 
 def status(args):
+    selected = current()
     gpu = basalt.hardware()
     tier = basalt.recommend(gpu.get("vram_mib", 0))
     path = basalt.pack_path()
     running = systemd.is_active(BASE)
     report = {
-        "selected": current(), "gpu": gpu,
+        "selected": selected, "gpu": gpu,
         "magnitude": {"installed": bool(config.find_bin("magnitude")), "active": systemd.is_active(MAG)},
         "basalt": {"installed": basalt.binary().is_file(), "active": running,
-                   "ready": running and basalt.ready(),
+                   "ready": selected != "off" and running and basalt.ready(),
                    "endpoint": basalt.BASE, "pack": str(path) if path else None},
         "recommended": basalt.filename(tier) if tier else None,
     }
     if "--json" in args:
         print(json.dumps(report, indent=2))
         return 0
+    if selected == "off":
+        print("* off        Локальные движки отключены; только FreeHand")
+        if running or report["magnitude"]["active"]:
+            config.warn("Сервис локального движка ещё активен. Проверь ryo engine off.")
     for name in ("magnitude", "basalt"):
         row = report[name]
         state = "запущен" if row["active"] else "остановлен" if row["installed"] else "не установлен"
-        print(f"{'*' if current() == name else ' '} {name:10} {state}")
+        print(f"{'*' if selected == name else ' '} {name:10} {state}")
     ready = "да" if report["basalt"]["ready"] else "нет"
     print(f"Basalt: {path or 'нет пакета'} · {basalt.BASE} · готов: {ready}")
     if tier:
@@ -354,8 +431,10 @@ def command(cfg, args):
         match args:
             case [] | ["list" | "status" | "recommend"] | ["list" | "status" | "recommend", "--json"]:
                 return status(args)
-            case ["use", ("basalt" | "magnitude") as name]:
+            case ["use", ("basalt" | "magnitude" | "off") as name]:
                 return switch(cfg, name)
+            case ["off"]:
+                return switch(cfg, "off")
             case ["benchmark"] | ["benchmark", _]:
                 return compare(cfg, args[1] if len(args) == 2 else None)
             case ["install", "basalt"]:
@@ -374,7 +453,7 @@ def command(cfg, args):
                     basalt.pull(args[2] if len(args) == 3 else "auto")
             case _:
                 raise ValueError("ryo engine list|status|recommend|setup NAME|install NAME|configure basalt FILE|"
-                                 "pull basalt [auto|6|8|12|16|24]|use basalt|use magnitude|benchmark [ID]")
+                                 "pull basalt [auto|6|8|12|16|24]|use basalt|use magnitude|use off|off|benchmark [ID]")
     except subprocess.CalledProcessError as exc:
         raise ValueError(f"Ошибка {exc.cmd[0]} (код {exc.returncode})") from exc
     return 0

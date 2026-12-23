@@ -228,7 +228,7 @@ class Regressions(unittest.TestCase):
         with patch.object(systemd, "is_active", return_value=True), patch.object(systemd, "available", return_value=True), \
                 patch.object(systemd, "run_cmd", return_value=failure), patch.object(cli.time, "sleep"), \
                 patch.object(magnitude, "ensure_running") as start, patch.object(magnitude, "api_models", return_value=[]):
-            self.assertEqual(cli.main(["start"]), 1)
+            self.assertEqual(cli.main(["start", "local-model"]), 1)
             start.assert_not_called()
             self.assertIn("busy", self.err.getvalue())
 

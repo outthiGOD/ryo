@@ -49,6 +49,19 @@ def config_dir() -> Path:
     return Path.home() / ".config" / "ryo"
 
 
+def engine_off_marker() -> Path:
+    return config_dir() / "engine-off"
+
+
+def engine_disabled() -> bool:
+    return engine_off_marker().is_file()
+
+
+def require_local_engine() -> None:
+    if engine_disabled():
+        raise ValueError("Локальные движки отключены (режим FreeHand). Включи: ryo engine use magnitude|basalt")
+
+
 def presets_file() -> Path:
     return config_dir() / "presets.toml"
 

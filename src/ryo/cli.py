@@ -25,6 +25,7 @@ from ryo.config import (
     SVC_FREEHAND,
     SVC_MAGNITUDE,
     audit_log_file,
+    engine_disabled,
     err,
     extra_rules_file,
     find_bin,
@@ -38,6 +39,7 @@ from ryo.config import (
     ok,
     parse_context_tokens,
     presets_file,
+    require_local_engine,
     run_cmd,
     save_state,
     system_resources,
@@ -292,6 +294,7 @@ def await_download_with_bar(model_ref: str, *, timeout_s: float | None = None, p
 
 
 def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = True) -> None:
+    require_local_engine()
     presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
     if preset_name not in presets:
         err(f"Пресет '{preset_name}' не найден. Доступные: {', '.join(presets.keys())}")
@@ -355,7 +358,7 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
 
 
 def cmd_open(cfg: dict[str, Any], args: list[str]) -> int:
-    no_model = "--no-model" in args
+    no_model = engine_disabled() or "--no-model" in args
     general = cfg.get("general", {})
     if not no_model and basalt.selected():
         if not systemd.is_active(basalt.UNIT) or not basalt.ready():
@@ -384,7 +387,9 @@ def cmd_open(cfg: dict[str, Any], args: list[str]) -> int:
 
     url = freehand.ensure_web_running(cfg)
     app_mode = bool(general.get("browser_app_mode", True)) and "--tab" not in args
-    if no_model:
+    if engine_disabled():
+        ok(f"FreeHand Web готов (локальные движки отключены): {url}")
+    elif no_model:
         ok(f"FreeHand Web готов (без автозагрузки модели): {url}")
     else:
         ok(f"FreeHand Web готов: {url}")
@@ -445,17 +450,23 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
         sel = rest[0] if rest else None
         if not sel:
             conns = freehand.list_connections()
+            if engine_disabled():
+                conns = [c for c in conns if not c.get("local")]
             if not conns:
-                err("Нет сохранённых подключений FreeHand.")
+                err("Нет доступных внешних подключений. Добавь подписку в FreeHand." if engine_disabled()
+                    else "Нет сохранённых подключений FreeHand.")
                 return 1
+            def auth_label(connection):
+                return {"chatgpt": "подписка ChatGPT", "api-key": "API-ключ", "none": "без авторизации"}.get(connection.get("auth"), "другая авторизация")
             labels = [
-                f"{c['name']}  ·  {c['provider']}" + ("  ·  текущее" if c["active"] else "")
+                f"{c['name']}  ·  {c['provider']}  ·  {auth_label(c)}  ·  id:{c['id']}"
+                + ("  ·  текущее" if c["active"] else "")
                 for c in conns
             ]
             choice = pick_item(labels, "Дефолтное подключение", dmenu=use_dmenu)
             if not choice:
                 return 0
-            sel = conns[labels.index(choice)]["id"]
+            sel = "id:" + conns[labels.index(choice)]["id"]
         if sel in ("basalt", "magnitude"):
             engine.switch(cfg, sel)
             sel = "local"
@@ -474,7 +485,8 @@ def cmd_freehand(cfg: dict[str, Any], args: list[str]) -> int:
             for c in conns:
                 mark = f"{C_GREEN}●{C_RESET}" if c["active"] else "○"
                 model_s = f"  {C_DIM}{c['model']}{C_RESET}" if c["model"] else ""
-                print(f"  {mark} {c['name']}  ({c['provider']}){model_s}")
+                unavailable = " · локальный движок отключён" if engine_disabled() and c.get("local") else ""
+                print(f"  {mark} {c['name']}  ({c['provider']}; id:{c['id']}){model_s}{unavailable}")
             print()
         return cmd_status(cfg, [])
 
@@ -521,6 +533,8 @@ def cmd_models(cfg: dict[str, Any], args: list[str]) -> int:
     use_dmenu = "--dmenu" in flags
     yes = "--yes" in flags or "-y" in flags
 
+    if action not in ("search", "verify"):
+        require_local_engine()
     if basalt.selected() and action not in ("search",):
         if action in ("list", "ls", "l", "info", "show"):
             return engine.status([])
@@ -680,174 +694,9 @@ def launch_menu(flags: list[str]) -> int:
 
 
 def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
-    """Интерактивное меню управления стеком (fzf в терминале или wofi/fuzzel/rofi по хоткею)."""
-    use_dmenu = "--dmenu" in args or not sys.stdin.isatty()
-    general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
-    presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
-    state = load_state()
-    active_preset = state.get("active_preset") or general.get("default_preset", "agent")
-
-    def safe_pick(items: list[str], prompt: str) -> str | None:
-        return pick_item(items, prompt, dmenu=use_dmenu)
-
-    def run_model_list() -> int:
-        rc = cmd_models(cfg, ["list"])
-        if use_dmenu and not sys.stdin.isatty() and not basalt.selected():
-            inv = magnitude.models_inventory()
-            top = inv[0]["id"] if inv else "нет моделей"
-            notify.send("ryo — модели", f"Установлено: {len(inv)}. Первая: {top}")
-        return rc
-
-    root = [
-        ("engine", f"Движок: {engine.current()} → установить или переключить"),
-        ("open", "▶  Открыть FreeHand Web + загрузить модель"),
-        ("open_no_model", "▷  Открыть FreeHand без модели"),
-        ("models", f"󰋊  Модели (загрузить / скачать / удалить)  [{'basalt' if basalt.selected() else len(magnitude.models_inventory()) or '—'}]"),
-        ("preset", f"󰒅  Пресет: {active_preset} → сменить"),
-        ("freehand", "󰊻  FreeHand (stop / restart)"),
-        ("comfy", "󰏘  ComfyUI (запуск / остановка)"),
-        ("off", "󰈐  Освободить GPU полностью (выгрузить всё)"),
-        ("bench", "⏱  Бенчмарк скорости (TTFT + tok/s)"),
-        ("diag", "󰋼  Диагностика и журналы (status / doctor / audit / logs)"),
-        ("update", "󰚰  Обновить стек (Magnitude + FreeHand + ComfyUI)"),
-    ]
-    choice = safe_pick([label for _, label in root], "ryo control")
-    if not choice:
-        return 0
-    action = next((key for key, label in root if label == choice), None)
-
-    if action == "engine":
-        setups = {f"Установить и запустить {name.title()} с моделью": name for name in ("magnitude", "basalt")}
-        chosen = safe_pick(["magnitude", "basalt", *setups], "Локальный движок")
-        if chosen in setups:
-            if not _confirm("Скачать движок и модель (~30 ГБ), остановить другой движок и ComfyUI?", dmenu=use_dmenu):
-                return 0
-            return engine.command(cfg, ["setup", setups[chosen]])
-        return engine.switch(cfg, chosen) if chosen else 0
-    if action == "open":
-        return cmd_open(cfg, [])
-    if action == "open_no_model":
-        return cmd_open(cfg, ["--no-model"])
-
-    if action == "models":
-        sub = [
-            ("list", "Показать модели и размеры на диске"),
-            ("load", "Загрузить модель в VRAM"),
-            ("pull", "Скачать модель с Hugging Face"),
-            ("rm", "Удалить модель"),
-            ("info", "Информация о модели"),
-        ]
-        if basalt.selected():
-            sub = [entry for entry in sub if entry[0] in ("list", "load", "info")]
-        s = safe_pick([label for _, label in sub], "Модели")
-        if not s:
-            return 0
-        sub_action = next((key for key, label in sub if label == s), None)
-        if sub_action == "list":
-            return run_model_list()
-        if sub_action == "load":
-            return cmd_start(cfg, ["--dmenu"] if use_dmenu else [])
-        if sub_action == "rm":
-            return cmd_models(cfg, ["rm"] + (["--dmenu"] if use_dmenu else []))
-        if sub_action == "info":
-            return cmd_models(cfg, ["info"] + (["--dmenu"] if use_dmenu else []))
-        if sub_action == "pull":
-            hf_repos: list[str] = []
-            for p in presets.values():
-                ref = p.get("hf_repo") if isinstance(p, dict) else None
-                if ref and ref not in hf_repos:
-                    hf_repos.append(str(ref))
-            hf_repos.append("Другая модель (ввести адрес)...")
-            ref_choice = safe_pick(hf_repos, "Что скачать?")
-            if not ref_choice:
-                return 0
-            if ref_choice.startswith("Другая"):
-                if sys.stdin.isatty():
-                    try:
-                        ref_choice = input("Адрес модели (owner/repo[:QUANT]): ").strip()
-                    except (EOFError, KeyboardInterrupt):
-                        return 0
-                else:
-                    err("Для ввода произвольного адреса запусти в терминале: ryo pull <owner/repo[:QUANT]>")
-                    return 1
-                if not ref_choice:
-                    return 0
-            return cmd_pull(cfg, [ref_choice])
-        return 0
-
-    if action == "preset":
-        labels = []
-        keys: list[str] = []
-        for name, p in presets.items():
-            mark = "●" if name == active_preset else "○"
-            keys.append(name)
-            labels.append(
-                f"{mark} {name}  ·  ctx={p.get('context', '?')}  effort={p.get('reasoning_effort', '?')}  "
-                f"temp={p.get('temperature', '?')}  — {p.get('description', '')}"
-            )
-        s = safe_pick(labels, "Пресеты")
-        if s:
-            idx = labels.index(s)
-            apply_preset(cfg, keys[idx])
-        return 0
-
-    if action == "freehand":
-        s = safe_pick(
-            ["Открыть FreeHand (без модели)", "Остановить FreeHand (модель остаётся)", "Перезапустить FreeHand"],
-            "FreeHand",
-        )
-        if not s:
-            return 0
-        if s.startswith("Открыть"):
-            return cmd_freehand(cfg, ["open"] + (["--tab"] if "--tab" in args else []))
-        if s.startswith("Остановить"):
-            return cmd_freehand(cfg, ["stop"])
-        return cmd_freehand(cfg, ["restart"])
-
-    if action == "comfy":
-        comfy_up = systemd.is_active(SVC_COMFYUI)
-        labels = ["Остановить ComfyUI"] if comfy_up else ["Запустить ComfyUI (выгрузит LLM)"]
-        s = safe_pick(labels, "ComfyUI")
-        if not s:
-            return 0
-        return cmd_comfy(cfg, ["stop"] if comfy_up else [])
-
-    if action == "off":
-        return cmd_off(cfg, [])
-    if action == "bench":
-        return bench.run_benchmark(cfg)
-
-    if action == "diag":
-        s = safe_pick(
-            [
-                "Статус (GPU / VRAM / сервисы)",
-                "Doctor (полная диагностика)",
-                "Аудит: заблокированные команды guard",
-                "Логи Magnitude",
-                "Логи FreeHand",
-                "Логи ComfyUI",
-            ],
-            "Диагностика",
-        )
-        if not s:
-            return 0
-        if s.startswith("Статус"):
-            return cmd_status(cfg, [])
-        if s.startswith("Doctor"):
-            _, cfg_error = load_config_safe()
-            return cmd_doctor(cfg, cfg_error, [])
-        if s.startswith("Аудит"):
-            return cmd_audit(cfg, ["--blocked"])
-        if "Magnitude" in s:
-            return cmd_logs(cfg, ["magnitude"])
-        if "FreeHand" in s:
-            return cmd_logs(cfg, ["freehand"])
-        return cmd_logs(cfg, ["comfy"])
-
-    if action == "update":
-        return cmd_update(cfg, [])
-    return 0
-
+    """Plain / dmenu frontend for the shared menu action tree."""
+    from . import menu
+    return menu.classic(cfg, args)
 
 def _cmd_menu_guarded(cfg: dict[str, Any], args: list[str]) -> int:
     """cmd_menu wrapper: UI-unavailable errors exit 1 cleanly (no traceback, with a notification)."""
@@ -860,21 +709,23 @@ def _cmd_menu_guarded(cfg: dict[str, Any], args: list[str]) -> int:
 
 
 def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
+    require_local_engine()
     if basalt.selected():
         if any(arg not in (basalt.MODEL, "--dmenu") for arg in args):
             raise ValueError("Для другого пакета: ryo engine configure basalt FILE")
         return engine.switch(cfg, "basalt")
-    stop_comfy_if_running()
-    magnitude.ensure_running(cfg)
     use_dmenu = "--dmenu" in args
     positional = [a for a in args if not a.startswith("-")]
-
     if positional:
-        target = magnitude.resolve_model_id(cfg, positional[0]) or positional[0]
+        target = positional[0]
     else:
-        ids = magnitude.api_models(cfg)
+        # Read the available list before changing GPU consumers. A cancelled
+        # picker must never stop ComfyUI or start the inference service.
+        ids = magnitude.api_models(cfg) if systemd.is_active(SVC_MAGNITUDE) else []
         if not ids:
-            err("В Magnitude нет скачанных моделей. Скачай: ryo pull AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S")
+            ids = [row["id"] for row in magnitude.models_inventory() if row.get("state") != "downloading"]
+        if not ids:
+            err("Не удалось получить список моделей без запуска Magnitude. Укажи ID явно: ryo start ID (или скачай модель через ryo pull).")
             return 1
         try:
             target = pick_item(ids, "Выбери модель для запуска", dmenu=use_dmenu)
@@ -884,6 +735,10 @@ def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
         if not target:
             return 0
 
+    stop_comfy_if_running()
+    magnitude.ensure_running(cfg)
+    if positional:
+        target = magnitude.resolve_model_id(cfg, target) or target
     state = load_state()
     general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
@@ -914,6 +769,10 @@ def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
 
 
 def cmd_stop(cfg: dict[str, Any], _args: list[str]) -> int:
+    if engine_disabled():
+        engine.unload(cfg)
+        info("Локальные движки отключены. FreeHand остаётся работать.")
+        return 0
     info("Выгружаю LLM-модель из VRAM...")
     engine.unload(cfg)
     ok("Basalt остановлен." if basalt.selected() else "Модель выгружена (сервис Magnitude продолжает ждать в фоне).")
@@ -922,6 +781,7 @@ def cmd_stop(cfg: dict[str, Any], _args: list[str]) -> int:
 
 
 def cmd_pull(cfg: dict[str, Any], args: list[str]) -> int:
+    require_local_engine()
     if basalt.selected():
         raise ValueError("Для Basalt: ryo engine pull basalt. Для GGUF: ryo engine use magnitude.")
     if not args:
@@ -1004,6 +864,7 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
         return 1
 
     key, val = args[0].lower(), args[1]
+    require_local_engine()
 
     if basalt.selected() and key in ("vram", "ctx", "context", "idle"):
         raise ValueError("Это настройка Magnitude. Конфигурация Basalt: ~/.config/ryo/basalt.json")
@@ -1041,8 +902,11 @@ def cmd_set(cfg: dict[str, Any], args: list[str]) -> int:
             except freehand.FreeHandConfigError as exc:
                 err(str(exc))
                 return 1
-            comp_th = (fh_cfg.get("compaction") or {}).get("threshold_tokens")
-            ok(f"Контекст для {model_id}: {val} ({ctx_tokens} tok; FreeHand compaction@{comp_th})")
+            if freehand.is_configured_for_magnitude(cfg):
+                comp_th = (fh_cfg.get("compaction") or {}).get("threshold_tokens")
+                ok(f"Контекст для {model_id}: {val} ({ctx_tokens} tok; FreeHand compaction@{comp_th})")
+            else:
+                ok(f"Контекст локального профиля для {model_id}: {val}; активное подключение FreeHand не изменено.")
         else:
             ok(f"Контекст для {model_id} в Magnitude установлен в auto (FreeHand context_window оставлен без изменений).")
         info("Изменения применятся к новым беседам в FreeHand Web.")
@@ -1167,6 +1031,12 @@ def cmd_off(cfg: dict[str, Any], _args: list[str]) -> int:
 
 def cmd_restart(_cfg: dict[str, Any], args: list[str]) -> int:
     target = args[0] if args else "all"
+    if engine_disabled():
+        if target in ("magnitude", "mag", "basalt"):
+            require_local_engine()
+        if target == "all":
+            info("Локальные движки отключены; перезапускаю только FreeHand.")
+            target = "freehand"
     if target == "basalt" or (target == "all" and basalt.selected()):
         if not basalt.selected():
             raise ValueError("Сначала выполни ryo engine use basalt")
@@ -1194,7 +1064,7 @@ def cmd_update(cfg: dict[str, Any], _args: list[str]) -> int:
     general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     if _args:
         raise ValueError("ryo update [self|rollback]")
-    jobs = [[magnitude.mag_bin(), "update"]]
+    jobs = [] if engine_disabled() else [[magnitude.mag_bin(), "update"]]
     fh_bin = find_bin("freehand")
     if fh_bin:
         jobs.append([fh_bin, "update"])
@@ -1221,14 +1091,17 @@ def collect_status(cfg: dict[str, Any]) -> dict[str, Any]:
     state = load_state()
     gpu = magnitude.query_nvidia()
     host, port, _ = magnitude_endpoint(cfg)
+    selected = engine.current()
     mag_svc = systemd.is_active(SVC_MAGNITUDE)
-    mag_up = mag_svc or magnitude.is_reachable(cfg)
+    mag_up = mag_svc or (selected != "off" and magnitude.is_reachable(cfg))
     fh_up = systemd.is_active(SVC_FREEHAND)
     comfy_up = systemd.is_active(SVC_COMFYUI)
     ufile = freehand_url_file()
     fh_url = ufile.read_text(encoding="utf-8").strip() if ufile.is_file() else None
     basalt_up = systemd.is_active(basalt.UNIT)
-    if basalt.selected():
+    if selected == "off":
+        loaded, models = None, []
+    elif selected == "basalt":
         loaded = basalt.MODEL if basalt_up and basalt.ready() else None
         models = [basalt.MODEL] if basalt.settings().exists() else []
     else:
@@ -1238,8 +1111,8 @@ def collect_status(cfg: dict[str, Any]) -> dict[str, Any]:
     return {
         "version": __version__,
         "preset": state.get("active_preset", general.get("default_preset", "agent")),
-        "engine": engine.current(),
-        "active_model": basalt.MODEL if basalt.selected() else state.get("active_model"),
+        "engine": selected,
+        "active_model": None if selected == "off" else basalt.MODEL if selected == "basalt" else state.get("active_model"),
         "loaded_model": loaded,
         "available_models": models,
         "gpu": gpu,
@@ -1271,6 +1144,10 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
             text = f"󰏘 ComfyUI · {vram_txt}"
             css = "comfy"
             mode = "ComfyUI"
+        elif data.get("engine", "magnitude") == "off":
+            text = "󰚩 FreeHand"
+            css = "off"
+            mode = "Локальные движки отключены"
         elif data["loaded_model"]:
             short = data["loaded_model"].split("/")[-1].split(":")[0][:18]
             text = f"󰚩 {short} · {vram_txt}"
@@ -1316,7 +1193,9 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
     mag_s = C_GREEN + "active" + C_RESET if data["services"]["magnitude"] else C_RED + "stopped" + C_RESET
     fh_s = C_GREEN + "active" + C_RESET if data["services"]["freehand"] else C_RED + "stopped" + C_RESET
     cf_s = C_GREEN + "active" + C_RESET if data["services"]["comfyui"] else C_DIM + "stopped" + C_RESET
-    print(f"  Движок     : {data['engine']}")
+    print(f"  Движок     : {data['engine']}" + (" (FreeHand без локальной модели)" if data["engine"] == "off" else ""))
+    if data["engine"] == "off" and (data["services"]["magnitude"] or data["services"]["basalt"]):
+        warn("Локальный сервис ещё активен; повтори ryo engine off.")
     print(f"  Basalt     : {'active' if data['services']['basalt'] else 'stopped'}  ({basalt.BASE})")
     print(f"  Magnitude  : {mag_s}  ({data['magnitude_endpoint']})")
     print(f"  ryo-guard  : {SECURITY_LEVELS[data['security_level']]}")
@@ -1325,7 +1204,7 @@ def cmd_status(cfg: dict[str, Any], args: list[str]) -> int:
 
     if data["loaded_model"]:
         print(f"  В VRAM     : {C_GREEN}{C_BOLD}{data['loaded_model']}{C_RESET}")
-    elif data["services"]["magnitude"]:
+    elif data["engine"] != "off" and data["services"]["magnitude"]:
         print(f"  В VRAM     : {C_DIM}ничего не загружено (ожидание){C_RESET}")
 
     if data["available_models"]:
@@ -1458,6 +1337,9 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
 
     if "--deep" in args:
         maintenance.deep_checks(cfg, add)
+    local_off = engine_disabled()
+    if local_off:
+        add("local_engine", None, "отключён: FreeHand без локальной модели")
     add("presets_file", cfg_error is None, str(presets_file()) if cfg_error is None else cfg_error)
 
     gpu = magnitude.query_nvidia()
@@ -1465,7 +1347,7 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
         vram_txt = f"{gpu['vram_total_mib']} MiB" if gpu.get("vram_total_mib") is not None else "VRAM N/A"
         add("nvidia", True, f"{gpu['name']} ({vram_txt})")
     else:
-        add("nvidia", False, "nvidia-smi не отвечает (нужен nvidia-open-dkms + nvidia-utils)")
+        add("nvidia", None if local_off else False, "nvidia-smi не отвечает (нужен nvidia-open-dkms + nvidia-utils)")
 
     res_info = system_resources(Path.home() / ".magnitude")
     disk_gb = res_info["disk_free_gb"]
@@ -1476,7 +1358,7 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
     if ram_tot is not None:
         add("system_ram", True if ram_tot >= 30.0 else None, f"всего {ram_tot} GB, доступно {ram_av} GB")
 
-    if basalt.selected() or basalt.binary().is_file():
+    if not local_off and (basalt.selected() or basalt.binary().is_file()):
         hw = basalt.hardware()
         add("basalt_gpu", hw.get("capability") == "12.0" and hw.get("driver", 0) >= 580,
             f"{hw} · требуется Blackwell sm_120, R580+, cuBLAS 13")
@@ -1487,7 +1369,7 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
         except (ValueError, OSError) as exc:
             add("basalt_pack", False if basalt.selected() else None, str(exc))
     m_bin = find_bin("magnitude")
-    add("magnitude_cli", bool(m_bin), m_bin or "не найден")
+    add("magnitude_cli", None if local_off else bool(m_bin), m_bin or "не найден")
 
     f_bin = find_bin("freehand")
     add("freehand_cli", bool(f_bin), f_bin or "не найден")
@@ -1524,13 +1406,13 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
     if fh_path.is_file():
         try:
             fh = freehand.read_config()
-            expected_base = freehand.local_base(cfg)
-            wired = fh.get("provider") == "openai-chat" and str(fh.get("api_base", "")).rstrip("/") == expected_base
-            add(
-                "freehand_config",
-                wired,
-                f"model={fh.get('model')}, ctx={fh.get('context_window')}" if wired else f"api_base != {expected_base}",
-            )
+            if local_off:
+                add("freehand_config", True, "Конфигурация прочитана; выбор подключения оставлен FreeHand.")
+            else:
+                expected_base = freehand.local_base(cfg)
+                wired = fh.get("provider") == "openai-chat" and str(fh.get("api_base", "")).rstrip("/") == expected_base
+                add("freehand_config", wired if wired else None,
+                    f"model={fh.get('model')}, ctx={fh.get('context_window')}" if wired else "Выбрано другое подключение")
         except freehand.FreeHandConfigError as exc:
             add("freehand_config", False, str(exc))
     else:
@@ -1577,7 +1459,8 @@ def print_help() -> None:
   ryo engine install basalt|magnitude   Установить без загрузки модели
   ryo engine pull basalt [auto|6|8|12|16|24]  Скачать Qwen4 STQ
   ryo engine configure basalt FILE  Указать свой пакет Qwen4 .basalt
-  ryo engine use basalt|magnitude   Переключить локальный движок
+  ryo engine use basalt|magnitude|off   Переключить локальный движок
+  ryo engine off              Отключить локальные движки до явного включения; FreeHand остаётся
   ryo engine benchmark [ID]    Сравнить движки на одном запросе
   ryo dashboard [--once]       Панель ресурсов и сервисов
   ryo settings                 Настройки модели и защиты
@@ -1633,7 +1516,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
     if args and args[0] == "engine":
         cfg, cfg_error = load_config_safe()
-        if cfg_error and args[1:2] in (["use"], ["benchmark"], ["setup"]):
+        if cfg_error and args[1:2] in (["use"], ["benchmark"], ["setup"]) and args[1:] != ["use", "off"]:
             raise ValueError(cfg_error)
         return engine.command(cfg, args[1:])
     if args and args[0] == "apis":
@@ -1657,7 +1540,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return cmd_audit(cfg, args[1:])
 
     if args and args[0] == "update" and args[1:] in (["self"], ["rollback"]):
-        if args[1] == "rollback" and basalt.selected():
+        if args[1] == "rollback" and engine.current() != "magnitude":
             raise ValueError("Перед откатом переключись на Magnitude: ryo engine use magnitude")
         return cmd_update({}, args[1:])
     if args and args[0] == "backup":
@@ -1667,7 +1550,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return panel.dashboard(load_config_safe()[0], args[1:])
     if args and args[0] == "menu":
         return launch_menu(args[1:])
-    cfg = load_config()
+    cfg = load_config_safe()[0] if engine_disabled() else load_config()
     if not args or args[0] in ("web", "--tab", "--no-open", "--no-model"):
         return cmd_open(cfg, args)
 

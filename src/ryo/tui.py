@@ -17,7 +17,7 @@ from contextlib import suppress
 from dataclasses import replace
 from queue import Empty, Queue
 
-from . import __version__, config, menu
+from . import __version__, config, engine, menu
 
 ENTER = ("\n", "\r", curses.KEY_ENTER)
 BACK = ("\x1b", curses.KEY_LEFT)
@@ -184,15 +184,23 @@ class View:
             self.put(y, x + 6, "█" * fill, "warning" if used / capacity > .89 else "accent")
             self.put(y, x + size - len(value), value)
         row(10, "─" * size, "dim")
-        for y, label in enumerate((data["engine"].title(), "FreeHand", "ComfyUI"), 11):
-            up = data["services"].get(label.lower())
+        local = data["engine"] != "off"
+        services = data["services"]
+        labels = (data["engine"].title(), "FreeHand", "ComfyUI") if local else ("FreeHand", "ComfyUI")
+        if not local:
+            row(11, "Только FreeHand", "accent")
+            if services.get("magnitude") or services.get("basalt"):
+                row(14, "Локальная служба активна!", "warning")
+        for y, label in enumerate(labels, 11 if local else 12):
+            up = services.get(label.lower())
             row(y, "●" if up else "○", "good" if up else "dim")
             self.put(y, x + 2, label)
             self.put(y, self.w - 8, "работает" if up else "выключен", "good" if up else "dim")
         row(15, "МОДЕЛЬ", "accent")
-        row(16, data.get("loaded_model") or "Не загружена", "" if data.get("loaded_model") else "dim")
+        row(16, (data.get("loaded_model") or "Не загружена") if local else "Локальный движок отключён",
+            "" if local and data.get("loaded_model") else "dim")
         if self.h >= 27:
-            row(18, f"Пресет   {data['preset']}")
+            row(18, f"Пресет   {data['preset']}" if local else "Пресет локальной модели не применяется")
             row(19, f"Защита   {config.SECURITY_LEVELS[data['security_level']]}")
 
     def draw(self, nav, data, error):
@@ -406,13 +414,12 @@ def run_command(view, item):
 
 def activate(view, item):
     if item.prompt:
-        value = view.ask(item)
-        if not value:
+        item = menu.with_argument(item, view.ask(item))
+        if item is None:
             return
-        item = replace(item, args=(*item.args, value))
     if item.confirm and not view.ask(item, confirm=True):
         return
-    if item.args in (("fh", "use"), ("models", "rm"), ("models", "info"), ("start",)):
+    if item.terminal or item.args in menu.TTY_PICKERS:
         interactive(view, item)
     else:
         run_command(view, item)
@@ -493,7 +500,10 @@ def run(screen, args):
         if item is False:
             return 0
         if item:
-            if monitor.data.get("services", {}).get("comfyui") and item.args[0] in ("web", "preset", "start"):
+            local_operation = (item.args[0] in ("web", "start") or
+                               item.args[0] == "preset" and item.args[1] not in ("list", "edit"))
+            if (not item.confirm and engine.current() != "off" and local_operation
+                    and monitor.data.get("services", {}).get("comfyui")):
                 item = replace(item, confirm="Остановить ComfyUI и продолжить?")
             activate(view, item)
             screen.clearok(True)

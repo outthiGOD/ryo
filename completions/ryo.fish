@@ -51,5 +51,6 @@ complete -c ryo -n "__fish_seen_subcommand_from addons" -a "list check install r
 complete -c ryo -n "__fish_seen_subcommand_from addons; and __fish_seen_subcommand_from check" -l online -d "Проверить также Context7"
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a apis -d "Поиск публичных API"
 complete -c ryo -n "not __fish_seen_subcommand_from $ryo_cmds" -a engine -d "Выбор движка"
-complete -c ryo -n "__fish_seen_subcommand_from engine" -a "list status recommend setup install configure pull use benchmark"
+complete -c ryo -n "__fish_seen_subcommand_from engine" -a "list status recommend setup install configure pull use off benchmark"
 complete -c ryo -n "__fish_seen_subcommand_from engine; and __fish_seen_subcommand_from setup install use" -a "magnitude basalt"
+complete -c ryo -n "__fish_seen_subcommand_from engine; and __fish_seen_subcommand_from use" -a off -d "FreeHand без локального движка"

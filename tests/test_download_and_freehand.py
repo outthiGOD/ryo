@@ -92,11 +92,30 @@ class TestDownloadProgress(unittest.TestCase):
             prog = magnitude.download_progress("Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf")
         self.assertEqual(prog["state"], "ready")
 
-        # Even with NO status at all, disk math must not decide the state
+        # Without a status or a confirmed installation, disk math cannot prove readiness.
         entry2 = {"id": entry["id"], "sizeBytes": 35_200_000_000}
         with mock.patch.object(magnitude, "cli_models", return_value=[entry2]):
             prog2 = magnitude.download_progress("Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf")
-        self.assertEqual(prog2["state"], "ready")
+        self.assertEqual(prog2["state"], "unknown")
+
+    def test_listed_model_is_not_proof_of_installation(self) -> None:
+        for extra in ({}, {"acquisitionState": {"_tag": "NotInstalled"}},
+                      {"acquisitionState": {"_tag": "Failed"}}, {"status": "unrecognized"}):
+            with self.subTest(extra=extra), mock.patch.object(
+                magnitude, "cli_models", return_value=[{"id": "example", **extra}]
+            ), mock.patch.object(magnitude, "_show_progress", return_value={}), mock.patch.object(
+                magnitude, "_disk_downloaded_bytes", return_value=2000
+            ):
+                self.assertIsNone(magnitude.download_state("example"))
+
+    def test_explicit_legacy_installation_remains_ready(self) -> None:
+        for extra in ({"loaded": True}, {"status": "installed"}, {"status": "downloaded"}):
+            with self.subTest(extra=extra), mock.patch.object(
+                magnitude, "cli_models", return_value=[{"id": "example", **extra}]
+            ), mock.patch.object(magnitude, "_show_progress", return_value={}), mock.patch.object(
+                magnitude, "_disk_downloaded_bytes", return_value=None
+            ):
+                self.assertEqual(magnitude.download_state("example"), "ready")
 
     def test_done_words_win_over_busy_words(self) -> None:
         self.assertEqual(magnitude._state_from_signals("Download complete"), "ready")

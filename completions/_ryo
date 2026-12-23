@@ -4,7 +4,7 @@ _ryo() {
   local -a commands
   commands=(
     'apis:Поиск публичных API'
-    'engine:Движки Magnitude и Basalt'
+    'engine:Движки Magnitude, Basalt и FreeHand без движка'
     'dashboard:Панель управления' 'settings:Настройки' 'mode:Режим работы' 'backup:Копии настроек'
     'web:Открыть FreeHand Web'
     'menu:Интерактивное меню управления'
@@ -45,7 +45,7 @@ _ryo() {
       ;;
     args)
       case $words[1] in
-        engine) if [[ $words[2] == (setup|install|use) ]]; then _values engine magnitude basalt; else _values 'action' list status recommend setup install configure pull use benchmark; fi ;;
+        engine) if [[ $words[2] == use ]]; then _values engine magnitude basalt off; elif [[ $words[2] == (setup|install) ]]; then _values engine magnitude basalt; else _values 'action' list status recommend setup install configure pull use off benchmark; fi ;;
         preset|presets) _values 'preset' list edit agent deep chat fast ;;
         set) _values 'param' vram ctx temp effort idle ;;
         comfy|comfyui) _values 'action' stop --no-open ;;

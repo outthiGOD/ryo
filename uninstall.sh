@@ -98,7 +98,9 @@ for unit in ryo-basalt.service ryo-freehand.service ryo-comfyui.service magnitud
   systemctl --user disable --now "$unit" 2>/dev/null || true
   rm -f "$HOME/.config/systemd/user/$unit"
 done
-rm -f "$HOME/.config/systemd/user/magnitude.service.d/90-ryo-engine.conf" "$HOME/.config/ryo/basalt-selected"
+rm -f "$HOME/.config/systemd/user/magnitude.service.d/90-ryo-engine.conf" "$HOME/.config/ryo/basalt-selected" \
+  "$HOME/.config/ryo/engine-off" "$HOME/.config/systemd/user/magnitude.service.d/91-ryo-engine-off.conf" \
+  "$HOME/.config/systemd/user/ryo-basalt.service.d/91-ryo-engine-off.conf"
 systemctl --user daemon-reload 2>/dev/null || true
 
 echo "==> Удаление пакета ryo, автодополнений, PATH-блоков и ярлыков..."

@@ -19,6 +19,7 @@ from ryo.config import (
     info,
     magnitude_config_file,
     magnitude_endpoint,
+    require_local_engine,
     run_cmd,
 )
 
@@ -34,6 +35,7 @@ def mag_bin() -> str:
 
 
 def ensure_running(cfg: dict[str, Any]) -> None:
+    require_local_engine()
     host, port, base = magnitude_endpoint(cfg)
     if host in ("127.0.0.1", "localhost") and not systemd.is_active(SVC_MAGNITUDE):
         if systemd.available():
@@ -439,7 +441,13 @@ def download_progress(model_ref: str) -> dict[str, Any]:
     status = str(entry.get("status") or entry.get("state") or "") if entry is not None else ""
     state = show.get("state") or _state_from_signals(status, percent)
     if state is None:
-        state = "ready" if entry is not None else "unknown"
+        # A catalog row or a partial file is not proof of installation. Older
+        # releases may instead confirm readiness with an exact status/load flag.
+        ready = entry is not None and (
+            entry.get("loaded") is True or entry.get("active") is True
+            or status.strip().lower() in {"installed", "downloaded", "running", "active"}
+        )
+        state = "ready" if ready else "unknown"
 
     if percent is None and total and downloaded is not None and total > 0:
         percent = min(100.0, 100.0 * downloaded / total)

@@ -1,5 +1,6 @@
 [Unit]
 Description=Magnitude Local LLM Inference Engine (ryo)
+ConditionPathExists=!%h/.config/ryo/engine-off
 After=network-online.target
 Wants=network-online.target
 

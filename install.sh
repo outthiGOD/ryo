@@ -45,7 +45,7 @@ if (( WITH_MODEL && EXPLICIT_SKIP )); then
   exit 1
 fi
 
-if (( WITH_MODEL )) && [[ -f "$HOME/.config/ryo/basalt-selected" ]]; then
+if (( WITH_MODEL )) && { [[ -f "$HOME/.config/ryo/basalt-selected" ]] || [[ -f "$HOME/.config/ryo/engine-off" ]]; }; then
   echo "Для --with-model сначала переключись на Magnitude: ryo engine use magnitude" >&2
   exit 1
 fi
@@ -320,7 +320,9 @@ systemctl --user daemon-reload
 if command -v loginctl >/dev/null 2>&1; then
   loginctl enable-linger "$(whoami)" 2>/dev/null || warn "Не удалось включить lingering (`sudo loginctl enable-linger $(whoami)` для автозапуска до входа)"
 fi
-if [[ -f "$HOME/.config/ryo/basalt-selected" ]]; then
+if [[ -f "$HOME/.config/ryo/engine-off" ]]; then
+  ok "Локальные движки отключены. Magnitude не запускается."
+elif [[ -f "$HOME/.config/ryo/basalt-selected" ]]; then
   ok "Выбран Basalt. Magnitude не запускается."
 else
   systemctl --user enable --now magnitude.service
@@ -341,7 +343,9 @@ else
   fi
 
 fi
-ryo preset agent --no-load || true
+if [[ ! -f "$HOME/.config/ryo/engine-off" ]]; then
+  ryo preset agent --no-load || true
+fi
 
 systemctl --user enable --now ryo-freehand.service
 systemctl --user disable ryo-comfyui.service >/dev/null 2>&1 || true
@@ -352,7 +356,9 @@ ok "FreeHand настроен. Проверить локальный движо�
 # 10. Проверка ресурсов и скачивание Qwen4-35B-A3B-Uncensored (AD-IQ3_S, 31.1 GB)
 # -----------------------------------------------------------------------------
 step "10/10 Модель Qwen4-35B-A3B-Uncensored (AD-IQ3_S, 31.1 GB)"
-if [[ -f "$HOME/.config/ryo/basalt-selected" ]]; then
+if [[ -f "$HOME/.config/ryo/engine-off" ]]; then
+  ok "Сохранён режим FreeHand без локальных движков. Модели не скачивались."
+elif [[ -f "$HOME/.config/ryo/basalt-selected" ]]; then
   ok "Сохранён выбор Basalt. Модели не скачивались."
 elif (( ! WITH_MODEL )); then
   ok "Модель не скачивалась. При необходимости выполни:"

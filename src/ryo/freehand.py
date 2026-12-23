@@ -21,6 +21,7 @@ from ryo.config import (
     MIN_CONTEXT_TOKENS,
     SVC_FREEHAND,
     _write_private,
+    engine_disabled,
     find_bin,
     freehand_agents_file,
     freehand_config_file,
@@ -32,6 +33,7 @@ from ryo.config import (
     magnitude_endpoint,
     parse_context_tokens,
     prompts_dir,
+    require_local_engine,
     run_cmd,
     warn,
 )
@@ -76,14 +78,31 @@ def config_lock() -> Iterator[None]:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def _is_ryo_connection(conf: Any, ryo_base: str) -> bool:
-    """True when a FreeHand connection profile points at our local Magnitude endpoint."""
-    if not isinstance(conf, dict):
+def _is_ryo_connection(conf: Any, ryo_base: str, *, legacy: bool = False) -> bool:
+    """Managed local connection, never an authenticated cloud profile.
+
+    An omitted api_base is FreeHand's default provider endpoint, not evidence
+    of Magnitude. Only recognizable, unauthenticated legacy profiles qualify.
+    """
+    if not isinstance(conf, dict) or conf.get("provider") != "openai-chat":
         return False
-    if conf.get("provider") != "openai-chat":
+    if conf.get("auth") not in (None, "", "none") or conf.get("api_key_env") or conf.get("gateway"):
         return False
     base = str(conf.get("api_base") or "").rstrip("/")
-    return base == ryo_base.rstrip("/") or (not base and ryo_base != basalt.BASE)
+    return bool(base and base == ryo_base.rstrip("/")) or (legacy and not base and ryo_base != basalt.BASE)
+
+
+def _profile_is_ryo(cid: str, profile: Any, base: str) -> bool:
+    if not isinstance(profile, dict):
+        return False
+    name = str(profile.get("name") or "")
+    # Recognize the original Magnitude profile, as well as ryo-generated IDs.
+    legacy = name in ("Magnitude", RYO_CONNECTION_NAME) or bool(re.fullmatch(r"ryo-magnitude(?:-\d+)?", str(cid)))
+    return _is_ryo_connection(profile.get("config"), base, legacy=legacy)
+
+
+def _has_connection(conf: dict[str, Any]) -> bool:
+    return any(conf.get(key) for key in ("provider", "model", "api_base", "auth", "api_key_env", "gateway"))
 
 
 def _ensure_ryo_profile(fh_cfg: dict[str, Any], ryo_base: str) -> str:
@@ -93,8 +112,7 @@ def _ensure_ryo_profile(fh_cfg: dict[str, Any], ryo_base: str) -> str:
         profiles = {}
         fh_cfg["connections"] = profiles
     for cid, p in profiles.items():
-        conf = p.get("config") if isinstance(p, dict) else None
-        if _is_ryo_connection(conf, ryo_base):
+        if _profile_is_ryo(cid, p, ryo_base):
             return str(cid)
     prefix = "ryo-basalt" if ryo_base == basalt.BASE else "ryo-magnitude"
     cid = prefix
@@ -107,6 +125,7 @@ def _ensure_ryo_profile(fh_cfg: dict[str, Any], ryo_base: str) -> str:
 
 
 def local_base(cfg):
+    require_local_engine()
     return basalt.BASE if basalt.selected() else magnitude_endpoint(cfg)[2]
 
 
@@ -119,12 +138,16 @@ def switch_engine(cfg, model):
         profiles = data["connections"]
         active = data.get("active_connection")
         previous = profiles.get(active, {})
-        old = previous.get("config", {}) if isinstance(previous, dict) else {}
-        is_local = any(_is_ryo_connection(old, url) for url in (basalt.BASE, magnitude_endpoint(cfg)[2]))
-        if not active and data.get("provider"):
-            is_local = any(_is_ryo_connection(data, url) for url in (basalt.BASE, magnitude_endpoint(cfg)[2]))
-        elif not active:
-            is_local = True
+        local_bases = (basalt.BASE, magnitude_endpoint(cfg)[2])
+        is_local = any(_profile_is_ryo(active, previous, url) for url in local_bases)
+        if not active:
+            is_local = not _has_connection(data) or any(_is_ryo_connection(data, url) for url in local_bases)
+        elif _has_connection(data) and not any(_is_ryo_connection(data, url) for url in local_bases):
+            # Inconsistent flat/profile snapshots are not permission to change
+            # an external active connection. Permit the recognized legacy profile
+            # only when the flat fields are also explicitly unauthenticated.
+            legacy_flat = any(_profile_is_ryo(active, previous, url) and _is_ryo_connection(data, url, legacy=True) for url in local_bases)
+            is_local = is_local and legacy_flat
         target = profiles[cid]["config"]
         target.update(provider="openai-chat", api_base=base, auth="none")
         if model:
@@ -163,10 +186,12 @@ def connection_target(fh_cfg: dict[str, Any], ryo_base: str) -> tuple[dict[str, 
     cid = _ensure_ryo_profile(fh_cfg, ryo_base)
     profiles = fh_cfg["connections"]
     active = fh_cfg.get("active_connection")
-    active_conf = profiles.get(active, {}).get("config") if isinstance(active, str) else None
-    foreign_active = bool(active) and active != cid and not _is_ryo_connection(active_conf, ryo_base)
-    if not active and fh_cfg.get("provider"):
-        foreign_active = not _is_ryo_connection(fh_cfg, ryo_base)
+    active_profile = profiles.get(active, {}) if isinstance(active, str) else {}
+    foreign_active = bool(active) and active != cid and not _profile_is_ryo(active, active_profile, ryo_base)
+    if not active:
+        foreign_active = _has_connection(fh_cfg) and not _is_ryo_connection(fh_cfg, ryo_base)
+    elif _has_connection(fh_cfg) and not _is_ryo_connection(fh_cfg, ryo_base):
+        foreign_active = not (_profile_is_ryo(active, active_profile, ryo_base) and _is_ryo_connection(fh_cfg, ryo_base, legacy=True))
     if foreign_active:
         conf = profiles[cid].get("config")
         if not isinstance(conf, dict):
@@ -409,6 +434,8 @@ def remove_ryo_integration() -> None:
 
 
 def is_configured_for_magnitude(cfg: dict[str, Any]) -> bool:
+    if engine_disabled():
+        return False
     try:
         fh_cfg = read_config()
     except FreeHandConfigError:
@@ -491,11 +518,16 @@ def sync_preset(
             preset_keep=preset_keep,
             enabled=bool(preset.get("compaction_enabled", True)),
         )
-        comp = fh_cfg.get("compaction")
-        if not isinstance(comp, dict):
-            comp = {}
-        comp.update(comp_values)
-        fh_cfg["compaction"] = comp
+        if applied:
+            comp = fh_cfg.get("compaction")
+            if not isinstance(comp, dict):
+                comp = {}
+            comp.update(comp_values)
+            fh_cfg["compaction"] = comp
+        else:
+            # Compaction is a global active-session setting, not a local-profile
+            # setting. Keep the external user's existing values untouched.
+            fh_cfg.setdefault("compaction", {})
 
         # Merge hooks preserving user hooks (`post_turn`, `on_session_start`, etc.)
         hooks = fh_cfg.get("hooks")
@@ -536,11 +568,12 @@ def update_context(ctx_tokens: int) -> dict[str, Any]:
         target, cid, applied = connection_target(fh_cfg, base)
         target["context_window"] = ctx_tokens
         finish_connection_update(fh_cfg, cid, applied)
-        comp = fh_cfg.get("compaction")
-        if not isinstance(comp, dict):
-            comp = {}
-        comp.update(compute_compaction(ctx_tokens, enabled=bool(comp.get("enabled", True))))
-        fh_cfg["compaction"] = comp
+        if applied:
+            comp = fh_cfg.get("compaction")
+            if not isinstance(comp, dict):
+                comp = {}
+            comp.update(compute_compaction(ctx_tokens, enabled=bool(comp.get("enabled", True))))
+            fh_cfg["compaction"] = comp
         write_config(fh_cfg)
         return fh_cfg
 
@@ -555,6 +588,8 @@ def list_connections() -> list[dict[str, Any]]:
     if not isinstance(profiles, dict):
         return []
     active = fh_cfg.get("active_connection")
+    cfg0, _ = load_config_safe()
+    local_bases = (basalt.BASE, magnitude_endpoint(cfg0)[2])
     out: list[dict[str, Any]] = []
     for cid, p in profiles.items():
         conf = p.get("config") if isinstance(p, dict) else None
@@ -567,6 +602,7 @@ def list_connections() -> list[dict[str, Any]]:
                 "auth": str(conf.get("auth") or ""),
                 "model": str(conf.get("model") or ""),
                 "active": cid == active,
+                "local": any(_profile_is_ryo(cid, p, url) for url in local_bases),
             }
         )
     return out
@@ -579,35 +615,50 @@ def use_connection(selector: str) -> tuple[bool, str]:
       otherwise match by name/id substring.
     """
     cfg0, _ = load_config_safe()
-    base = local_base(cfg0)
+    off = engine_disabled()
+    base = None if off else local_base(cfg0)
+    sel = selector.strip().lower()
+    local_aliases = ("local", "ryo", "qwen", "basalt", "magnitude")
+    subscription_aliases = ("chatgpt", "gpt", "openai")
+    if off and sel in local_aliases:
+        return False, "Локальные движки отключены. Включи: ryo engine use magnitude|basalt"
     with config_lock():
         fh_cfg = read_config()
         profiles = fh_cfg.get("connections")
         if not isinstance(profiles, dict) or not profiles:
             return False, "Нет сохранённых подключений FreeHand."
-        sel = selector.strip().lower()
 
         def _match(cid: str, p: Any) -> bool:
             conf = p.get("config") if isinstance(p, dict) else None
             conf = conf if isinstance(conf, dict) else {}
             name = str(p.get("name") or cid) if isinstance(p, dict) else str(cid)
             if sel in ("local", "ryo", "qwen"):
-                return _is_ryo_connection(conf, base)
+                return _profile_is_ryo(cid, p, base)
             if sel in ("basalt", "magnitude"):
-                return _is_ryo_connection(conf, basalt.BASE if sel == "basalt" else magnitude_endpoint(cfg0)[2])
-            if sel in ("chatgpt", "gpt", "openai"):
-                return conf.get("auth") == "chatgpt" or conf.get("provider") == "openai-responses" \
-                    or "chatgpt" in name.lower() or "gpt" in name.lower()
-            return sel in name.lower() or sel in str(cid).lower()
+                return _profile_is_ryo(cid, p, basalt.BASE if sel == "basalt" else magnitude_endpoint(cfg0)[2])
+            if sel in subscription_aliases:
+                # Provider/openai-responses alone may mean pay-per-token API.
+                return conf.get("auth") == "chatgpt"
+            return bool(sel) and (sel in name.lower() or sel in str(cid).lower())
 
-        if selector in profiles and sel not in ("local", "ryo", "qwen", "basalt", "magnitude", "chatgpt", "gpt", "openai"):
-            found = (selector, profiles[selector])
+        if selector.startswith("id:"):
+            exact = selector[3:]
+            matches = [(exact, profiles[exact])] if exact in profiles else []
+        elif selector in profiles and sel not in (*local_aliases, *subscription_aliases):
+            matches = [(selector, profiles[selector])]
         else:
-            found = next(((str(cid), p) for cid, p in profiles.items() if _match(cid, p)), None)
-        if found is None:
-            avail = ", ".join(str(p.get("name") or cid) for cid, p in profiles.items() if isinstance(p, dict))
+            matches = [(str(cid), p) for cid, p in profiles.items() if _match(cid, p)]
+        if not matches:
+            avail = ", ".join(f"{p.get('name') or cid} (id:{cid})" for cid, p in profiles.items() if isinstance(p, dict))
+            if sel in subscription_aliases:
+                return False, f"Нет подключения с auth=chatgpt. Выбери конкретный профиль: {avail or '—'}"
             return False, f"Подключение '{selector}' не найдено. Доступные: {avail or '—'}"
-        cid, prof = found
+        if len(matches) != 1:
+            choices = ", ".join(f"{p.get('name') or cid} (id:{cid})" for cid, p in matches if isinstance(p, dict))
+            return False, f"Несколько подключений соответствуют '{selector}'. Укажи точный идентификатор: {choices}"
+        cid, prof = matches[0]
+        if off and any(_profile_is_ryo(cid, prof, url) for url in (basalt.BASE, magnitude_endpoint(cfg0)[2])):
+            return False, "Локальные движки отключены. Включи: ryo engine use magnitude|basalt"
         conf = prof.get("config") if isinstance(prof, dict) else {}
         conf = conf if isinstance(conf, dict) else {}
         # Mirror FreeHand's activate(): flat keys become the chosen connection's snapshot

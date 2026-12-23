@@ -96,6 +96,7 @@ def table(rows):
 
 
 def run_benchmark(cfg, model_hint=None):
+    config.require_local_engine()
     if basalt.selected():
         if not basalt.ready():
             raise ValueError("Сначала запусти Basalt: ryo start")
