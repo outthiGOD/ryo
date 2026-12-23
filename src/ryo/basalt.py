@@ -105,7 +105,27 @@ def download(url, dest, digest, size=None):
     part.replace(dest)
 
 
-def install():
+def cuda_lib():
+    return root() / "cuda/nvidia/cu13/lib"
+
+
+def _ensure_cublas(uv):
+    """Supply private CUDA libraries only when the vendor's check reports them missing."""
+    try:
+        check_runtime(configured=False)
+    except ValueError as exc:
+        if "cublas 13 did not load" not in str(exc).lower():
+            raise
+        if "nvml" in str(exc).lower() or "no nvidia driver" in str(exc).lower():
+            raise
+        config.info("Не найден cuBLAS 13. Скачиваю cuBLAS и NVRTC для Basalt (~440 МиБ)…")
+        subprocess.run([uv, "pip", "install", "--python", str(root() / RELEASE / ".venv/bin/python"),
+                        "--only-binary=:all:", "--target", str(root() / "cuda"),
+                        "nvidia-cublas==13.11.0.59", "nvidia-cuda-nvrtc==13.5.79"], check=True)
+        check_runtime(configured=False)
+
+
+def install(*, complete=False):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("Поддерживается установка Basalt на Linux x86_64.")
     if systemd.is_active(UNIT):
@@ -121,8 +141,20 @@ def install():
                     raise ValueError("Обнови Python до 3.11.4 или новее для безопасной распаковки.")
                 tar.extractall(tmp, filter="data")
             (Path(tmp) / RELEASE).rename(dest)
-    subprocess.run(["uv", "sync", "--frozen", "--no-dev"], cwd=dest, check=True)
+    uv = config.find_bin("uv")
+    if not uv:
+        import venv
+        tools = root() / "tools"
+        uv = str(tools / "bin/uv")
+        if not Path(uv).is_file():
+            config.info("Устанавливаю uv в каталог Basalt…")
+            venv.EnvBuilder(with_pip=True).create(tools)
+            subprocess.run([tools / "bin/python", "-m", "pip", "install", "--only-binary=:all:", "uv"], check=True)
+    subprocess.run([uv, "sync", "--frozen", "--no-dev"], cwd=dest, check=True)
     subprocess.run([binary(), "--version"], check=True)
+    if complete:
+        _ensure_cublas(uv)
+    cuda = 'Environment="LD_LIBRARY_PATH=%h/.local/share/ryo-basalt/cuda/nvidia/cu13/lib"\n' if cuda_lib().is_dir() else ""
     units = Path.home() / ".config/systemd/user"
     write(units / UNIT, f"""[Unit]
 Description=Basalt inference server for ryo
@@ -132,14 +164,15 @@ After=magnitude.service
 [Service]
 Type=simple
 WorkingDirectory=%h/.local/share/ryo-basalt/{RELEASE}
-ExecStart="%h/.local/share/ryo-basalt/{RELEASE}/bin/basalt" serve --config "%h/.config/ryo/basalt.json"
+{cuda}ExecStart="%h/.local/share/ryo-basalt/{RELEASE}/bin/basalt" serve --config "%h/.config/ryo/basalt.json"
 TimeoutStopSec=45
 """)
     # Also covers 1.7 installations where FreeHand still Wants=magnitude.service.
     write(units / "magnitude.service.d/90-ryo-engine.conf",
           "[Unit]\nConditionPathExists=!%h/.config/ryo/basalt-selected\n")
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-    print("Basalt установлен без весов. Следующий шаг: ryo engine recommend")
+    if not complete:
+        print("Движок Basalt установлен. Для полной настройки: ryo engine setup basalt")
 
 
 def write(path, text):
@@ -193,9 +226,12 @@ def configure(path):
 def check_runtime(*, configured):
     """Check CUDA, cuBLAS and the serving environment before stopping anything or fetching weights."""
     args = ["--config", str(settings())] if configured else ["--host", HOST, "--port", str(PORT)]
-    result = config.run_cmd([str(binary()), "doctor", *args], timeout=30)
+    prefix = ["env", f"LD_LIBRARY_PATH={cuda_lib()}"] if cuda_lib().is_dir() else []
+    result = config.run_cmd([*prefix, str(binary()), "doctor", *args], timeout=30)
     if result.returncode:
-        detail = (result.stderr or result.stdout).strip()
+        detail = "\n".join(filter(None, (result.stderr, result.stdout))).strip()
+        if "NVML" in detail:
+            detail += "\nПроверь nvidia-smi. После обновления драйвера перезагрузи компьютер и повтори установку."
         raise ValueError(f"Basalt не готов к запуску. {detail}")
 
 
@@ -250,7 +286,8 @@ def preflight():
         raise ValueError("Basalt требует Blackwell sm_120, драйвер R580+ и cuBLAS 13. Проверь nvidia-smi.")
     if not systemd.is_active(UNIT) and systemd.port_open(HOST, PORT):
         raise ValueError(f"Порт {PORT} уже занят.")
-    check_runtime(configured=True)
+    if not systemd.is_active(UNIT):
+        check_runtime(configured=True)
 
 
 def start():

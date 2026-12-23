@@ -142,3 +142,47 @@ class ExtensionTests(unittest.TestCase):
         self.assertFalse(call("ctx_index", path="/etc/passwd"))
         self.assertFalse(call("ctx_index", url="https://example.com"))
         self.assertFalse(call("ctx_execute", code="pwd"))
+
+
+class LiveCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, HOME=self.home))
+        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.enterContext(patch.object(config, "find_bin", return_value="/bin/freehand"))
+        addons.sync("install")
+        self.calls = []
+
+    def probe(self, argv, **kwargs):
+        from subprocess import CompletedProcess
+        self.calls.append(argv[1:])
+        if argv[1] == "skills":
+            text = "".join(f"{name}  Description\n    {config.freehand_dir()}/skills/{name}/SKILL.md\n"
+                           for name in addons.skills())
+        else:
+            text = "\n".join(t + "  Description" for t in addons.EXPECTED_TOOLS[argv[-1]])
+        return CompletedProcess(argv, 0, text, "")
+
+    def test_check_contacts_only_managed_servers_and_respects_offline(self):
+        addons.sync("remove", "ryo-git")
+        data = freehand.read_config()
+        data["mcp_servers"]["context-mode"] = {"command": "custom"}
+        freehand.write_config(data)
+        with patch.object(config, "run_cmd", side_effect=self.probe):
+            self.assertEqual(cli.main(["fh", "addons", "check"]), 0)
+            self.assertEqual(self.calls, [["skills"], ["mcp", "tools", "ryo-system"]])
+            self.assertEqual(cli.main(["fh", "addons", "check", "--online"]), 0)
+            self.assertIn(["mcp", "tools", "context7"], self.calls)
+            self.assertNotIn(["mcp", "tools", "context-mode"], self.calls)
+
+    def test_check_reports_missing_skill_and_tools(self):
+        def incomplete(argv, **kwargs):
+            result = self.probe(argv)
+            result.stdout = result.stdout.replace("ryo-debug", "renamed").replace("ctx_search", "other")
+            return result
+        with patch.object(config, "run_cmd", side_effect=incomplete):
+            self.assertEqual(cli.main(["fh", "addons", "check"]), 1)
+        self.assertIn("ctx_search", self.output.getvalue())
+        self.assertIn("ryo-debug", self.output.getvalue())
+        self.assertIn(["mcp", "tools", "context-mode"], self.calls)

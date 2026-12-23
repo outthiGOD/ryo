@@ -147,6 +147,21 @@ def _magnitude_setting(args: list[str]) -> None:
         raise ValueError(f"Ошибка настройки Magnitude ({' '.join(args[1:3])}): {detail}")
 
 
+def _preset_vram(binary: str, reserve: str) -> None:
+    """CPU-only Magnitude installations reject VRAM limits even for a runnable model."""
+    result = run_cmd([binary, "memory", "show", "--json"], timeout=8)
+    if result.returncode == 0:
+        try:
+            data = json.loads(result.stdout or "{}")
+        except ValueError:
+            data = {}
+        pools = data.get("pools") if isinstance(data, dict) else None
+        if isinstance(pools, list) and pools and all(isinstance(p, dict) and p.get("kind") == "System" for p in pools):
+            info("Magnitude использует системную память. Резерв VRAM пропущен.")
+            return
+    _magnitude_setting([binary, "memory", "set", "--vram-reserve", reserve])
+
+
 def magnitude_load_model(model_id: str, ctx: str, drafter: str | None = None) -> str | None:
     """
     Apply context/drafter and load *model_id*.
@@ -297,7 +312,7 @@ def apply_preset(cfg: dict[str, Any], preset_name: str, *, load_model: bool = Tr
 
     general = cfg.get("general") if isinstance(cfg.get("general"), dict) else {}
     vram_reserve = str(preset.get("vram_reserve", general.get("default_vram_reserve", "2G")))
-    _magnitude_setting([magnitude.mag_bin(), "memory", "set", "--vram-reserve", vram_reserve])
+    _preset_vram(magnitude.mag_bin(), vram_reserve)
 
     model_id = magnitude.resolve_model_id(cfg, preset.get("model_match"))
     ctx = str(preset.get("context", "128k"))
@@ -684,7 +699,7 @@ def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
         return rc
 
     root = [
-        ("engine", f"Движок: {engine.current()} → переключить"),
+        ("engine", f"Движок: {engine.current()} → установить или переключить"),
         ("open", "▶  Открыть FreeHand Web + загрузить модель"),
         ("open_no_model", "▷  Открыть FreeHand без модели"),
         ("models", f"󰋊  Модели (загрузить / скачать / удалить)  [{'basalt' if basalt.selected() else len(magnitude.models_inventory()) or '—'}]"),
@@ -702,7 +717,12 @@ def cmd_menu(cfg: dict[str, Any], args: list[str]) -> int:
     action = next((key for key, label in root if label == choice), None)
 
     if action == "engine":
-        chosen = safe_pick(["magnitude", "basalt"], "Локальный движок")
+        setups = {f"Установить и запустить {name.title()} с моделью": name for name in ("magnitude", "basalt")}
+        chosen = safe_pick(["magnitude", "basalt", *setups], "Локальный движок")
+        if chosen in setups:
+            if not _confirm("Скачать движок и модель (~30 ГБ), остановить другой движок и ComfyUI?", dmenu=use_dmenu):
+                return 0
+            return engine.command(cfg, ["setup", setups[chosen]])
         return engine.switch(cfg, chosen) if chosen else 0
     if action == "open":
         return cmd_open(cfg, [])
@@ -872,7 +892,7 @@ def cmd_start(cfg: dict[str, Any], args: list[str]) -> int:
 
     vram_reserve = str(preset.get("vram_reserve", general.get("default_vram_reserve", "2G")))
     ctx = str(preset.get("context", "128k"))
-    _magnitude_setting([magnitude.mag_bin(), "memory", "set", "--vram-reserve", vram_reserve])
+    _preset_vram(magnitude.mag_bin(), vram_reserve)
 
     problem = magnitude_load_model(target, ctx, preset.get("drafter"))
     if problem:
@@ -1557,7 +1577,8 @@ def print_help() -> None:
 
 {C_BOLD}Основные команды:{C_RESET}
   ryo engine list|status|recommend [--json]
-  ryo engine install basalt    Установить без загрузки модели
+  ryo engine setup basalt|magnitude     Установить движок, скачать модель и запустить
+  ryo engine install basalt|magnitude   Установить без загрузки модели
   ryo engine pull basalt [auto|6|8|12|16|24]  Скачать Qwen4 STQ
   ryo engine configure basalt FILE  Указать свой пакет Qwen4 .basalt
   ryo engine use basalt|magnitude   Переключить локальный движок
@@ -1573,6 +1594,7 @@ def print_help() -> None:
   ryo --no-model               Открыть FreeHand Web без автозагрузки модели
   ryo apis <query> [--https] [--no-auth]  Локальный поиск API
   ryo fh addons [list|sync|install|remove] [имя]  Навыки и MCP FreeHand
+  ryo fh addons check [--online]  Проверить навыки и MCP, с --online также Context7
   ryo freehand security [low|medium|high]  Показать или сменить уровень защиты
   ryo freehand [open|start|stop|restart|use|status]
                                Управление FreeHand отдельно от модели
@@ -1615,7 +1637,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
     if args and args[0] == "engine":
         cfg, cfg_error = load_config_safe()
-        if cfg_error and args[1:2] in (["use"], ["benchmark"]):
+        if cfg_error and args[1:2] in (["use"], ["benchmark"], ["setup"]):
             raise ValueError(cfg_error)
         return engine.command(cfg, args[1:])
     if args and args[0] == "apis":

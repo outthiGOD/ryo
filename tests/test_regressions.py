@@ -251,7 +251,9 @@ class Regressions(unittest.TestCase):
             with self.subTest(operation=operation):
                 calls = []
 
-                def run(args):
+                def run(args, **kwargs):
+                    if args[1:3] == ["memory", "show"]:
+                        return subprocess.CompletedProcess(args, 0, '{"pools":[{"kind":"VRAM"}]}', "")
                     calls.append(args)
                     return subprocess.CompletedProcess(args, int(operation in args), "", "setting failed")
 

@@ -84,7 +84,24 @@ def cli_models() -> list[dict[str, Any]]:
     return []
 
 
+def residency(entry):
+    acquisition = entry.get("acquisitionState")
+    state = acquisition.get("residencyState") if isinstance(acquisition, dict) else None
+    tag = state.get("_tag") if isinstance(state, dict) else None
+    # Ready inside residencyState means the model is already in memory.
+    return "Loaded" if tag == "Ready" else tag
+
+
+def model_residency(model_id):
+    for entry in cli_models():
+        if isinstance(entry, dict) and (entry.get("modelId") or entry.get("id")) == model_id:
+            return residency(entry)
+    return None
+
+
 def _entry_is_loaded(entry: dict[str, Any]) -> bool:
+    if stage := residency(entry):
+        return stage == "Loaded"
     if entry.get("loaded") is True or entry.get("active") is True:
         return True
     status = str(entry.get("status") or entry.get("state") or "").strip().lower()
@@ -149,6 +166,11 @@ def resolve_model_id(cfg: dict[str, Any], hint: str | None) -> str | None:
         return all_ids[0]
     if hint in all_ids:
         return hint
+    if _HF_RE.fullmatch(hint):
+        matches = [mid for mid in all_ids if _entry_matches(hint, mid)]
+        if len(matches) > 1:
+            raise ValueError(f"Несколько файлов соответствуют {hint}. Укажи точный ID из ryo models list.")
+        return matches[0] if matches else None
     low = hint.lower()
     for mid in all_ids:
         if low in mid.lower():
@@ -200,8 +222,22 @@ def _ref_segments(model_ref: str) -> list[str]:
     return segs
 
 
+_HF_RE = re.compile(r"([\w.-]+/[\w.-]+)(?::([\w.-]+))?")
+
+
 def _entry_matches(model_ref: str, mid: str) -> bool:
     mid_low = mid.lower()
+    ref = model_ref.lower()
+    if ref == mid_low:
+        return True
+    if ref.startswith(("hf:", "local:")):
+        return False
+    if match := _HF_RE.fullmatch(ref):
+        repo, quant = match.groups()
+        if not mid_low.startswith(f"hf:{repo}/"):
+            return False
+        filename = mid_low.rsplit("/", 1)[-1]
+        return not quant or bool(re.search(rf"(?:^|[.-]){re.escape(quant)}(?:[.-]|$)", filename))
     return any(seg in mid_low for seg in _ref_segments(model_ref))
 
 
@@ -341,6 +377,27 @@ def _show_progress(model_ref: str) -> dict[str, Any]:
     return out
 
 
+def acquisition_progress(entry):
+    """Magnitude CLI 0.3.50 reports background transfers separately from model readiness."""
+    acquisition = entry.get("acquisitionState")
+    if not isinstance(acquisition, dict):
+        return None
+    if acquisition.get("_tag") == "Installed":
+        install = acquisition.get("installation")
+        size = install.get("installedBytes") if isinstance(install, dict) else None
+        return {"state": "ready", "downloaded": size, "total": size, "percent": 100.0}
+    if acquisition.get("_tag") != "Installing":
+        return None
+    progress = acquisition.get("progress")
+    if not isinstance(progress, dict):
+        progress = {}
+    done, total = progress.get("completedBytes"), progress.get("totalBytes")
+    done = done if isinstance(done, int) and done >= 0 else None
+    total = total if isinstance(total, int) and total > 0 else None
+    percent = min(100.0, 100.0 * done / total) if done is not None and total else None
+    return {"state": "downloading", "downloaded": done, "total": total, "percent": percent}
+
+
 def download_progress(model_ref: str) -> dict[str, Any]:
     """
     Best-effort download progress for *model_ref*:
@@ -358,6 +415,8 @@ def download_progress(model_ref: str) -> dict[str, Any]:
             entry = m
             break
 
+    if entry is not None and (transfer := acquisition_progress(entry)):
+        return transfer
     show = _show_progress(model_ref)
 
     percent: float | None = show.get("percent")
@@ -416,6 +475,11 @@ def models_inventory() -> list[dict[str, Any]]:
             continue
         mid = str(m.get("id") or m.get("modelId") or m.get("name") or "")
         if not mid:
+            continue
+        if transfer := acquisition_progress(m):
+            loaded = _entry_is_loaded(m)
+            inv.append({"id": mid, "loaded": loaded, "state": "loaded" if loaded else transfer["state"],
+                        "downloaded": transfer["downloaded"], "total": transfer["total"]})
             continue
         segs = _ref_segments(mid)
         downloaded = sum(sz for name, sz in disk_files if any(s in name for s in segs))

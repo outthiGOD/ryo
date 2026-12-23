@@ -4,6 +4,8 @@ from __future__ import annotations
 import fcntl
 import json
 import subprocess
+import tempfile
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,6 +58,10 @@ def selected_download():
         return False
     for item in magnitude.cli_models():
         if not isinstance(item, dict):
+            continue
+        if transfer := magnitude.acquisition_progress(item):
+            if transfer["state"] == "downloading":
+                return True
             continue
         status = str(item.get("status") or item.get("state") or "")
         values = magnitude._collect_num_fields(item, ("progress", "percent"))
@@ -125,26 +131,156 @@ def restore(cfg, prior):
 
 def switch(cfg, name, restart=False):
     with lock():
-        validate(cfg, name)
-        freehand.read_config()
-        prior = snapshot()
-        try:
-            if prior.comfy:
-                stop(config.SVC_COMFYUI)
-            if restart and name == "basalt" and prior.basalt:
-                stop(BASE)
-            activate(cfg, name)
-            model = basalt.MODEL
-            if name == "magnitude":
+        return _switch_locked(cfg, name, restart=restart)
+
+
+def _switch_locked(cfg, name, *, restart=False, preset=None):
+    validate(cfg, name)
+    freehand.read_config()
+    prior = snapshot()
+    try:
+        if prior.comfy:
+            stop(config.SVC_COMFYUI)
+        if restart and name == "basalt" and prior.basalt:
+            stop(BASE)
+        activate(cfg, name)
+        model = basalt.MODEL
+        if name == "magnitude":
+            if preset is not None:
+                model = _prepare_gguf(cfg, preset)
+            else:
                 model = magnitude.resolve_model_id(cfg, config.load_state().get("active_model"))
                 if not model:
                     model = magnitude.resolve_model_id(cfg, None)
-            freehand.switch_engine(cfg, model)
-        except (Exception, SystemExit, KeyboardInterrupt):
-            restore(cfg, prior)
-            raise
+        if preset is not None:
+            freehand.sync_preset(cfg, preset, model)
+        freehand.switch_engine(cfg, model)
+        if preset is not None and name == "magnitude":
+            config.save_state({**config.load_state(), "active_model": model})
+    except (Exception, SystemExit, KeyboardInterrupt):
+        restore(cfg, prior)
+        raise
     config.ok(f"Локальный движок: {name}. Изменения FreeHand действуют для новых бесед.")
     return 0
+
+
+def install_magnitude():
+    """Use the publisher's CLI-only installer and keep an existing user unit."""
+    if not config.find_bin("magnitude"):
+        config.info("Скачиваю официальный установщик Magnitude…")
+        with tempfile.TemporaryDirectory() as tmp:
+            installer = Path(tmp) / "install.sh"
+            subprocess.run(["curl", "--fail", "--location", "--proto", "=https", "--retry", "3",
+                            "--output", str(installer), "https://magnitude.dev/install.sh"], check=True)
+            subprocess.run(["sh", str(installer)], check=True)
+    binary = config.find_bin("magnitude")
+    if not binary:
+        raise ValueError("Установщик завершился, но magnitude не найден.")
+    subprocess.run([binary, "--version"], check=True)
+    unit = Path.home() / ".config/systemd/user" / MAG
+    if not unit.exists() and not unit.is_symlink():
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        config._write_private(unit, b"""[Unit]
+Description=Magnitude Local LLM Inference Engine (ryo)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment="PATH=%h/.magnitude/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=/usr/bin/env magnitude serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+""")
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", MAG], check=True)
+
+
+def _prepare_gguf(cfg, preset):
+    from . import cli
+    ref = preset["hf_repo"]
+    binary = magnitude.mag_bin()
+    reserve = preset.get("vram_reserve", cfg["general"].get("default_vram_reserve", "2G"))
+    cli._preset_vram(binary, str(reserve))
+    model = magnitude.resolve_model_id(cfg, ref)
+    wait = not model or any(
+        isinstance(entry, dict) and (entry.get("modelId") or entry.get("id")) == model
+        and (magnitude.acquisition_progress(entry) or {}).get("state") == "downloading"
+        for entry in magnitude.cli_models()
+    )
+    if not model:
+        free = config.system_resources(magnitude.magnitude_models_dir())["disk_free_gb"]
+        if "Qwen4-35B-A3B-Uncensored-GGUF:AD-IQ3_S" in ref and free is not None and free < 30:
+            raise ValueError(f"Недостаточно места для Qwen4 ({free} ГиБ). Освободи около 38 ГиБ.")
+        config.info(f"Скачиваю {ref} через Magnitude…")
+        result = config.run_cmd([binary, "models", "pull", ref, "--json"])
+        if result.returncode:
+            detail = (result.stderr or result.stdout or "").strip()[-600:]
+            raise ValueError(f"Magnitude не смог скачать {ref}: {detail}")
+        try:
+            response = json.loads(result.stdout)
+        except ValueError:
+            response = {}
+        canonical = response.get("modelId") if isinstance(response, dict) else None
+        if isinstance(canonical, str) and canonical.startswith("hf:"):
+            model = canonical
+    if wait:
+        if not cli.await_download_with_bar(model or ref, timeout_s=2 * 60 * 60):
+            raise ValueError("Загрузка не подтверждена. Проверь ryo status и повтори установку.")
+        model = model or magnitude.resolve_model_id(cfg, ref)
+        if not model:
+            raise ValueError(f"Не найден ID скачанной модели {ref}. Проверь ryo models list.")
+    stage = magnitude.model_residency(model)
+    if stage not in ("Loaded", "Loading") and (stage or not magnitude.is_model_loaded(model)):
+        problem = cli.magnitude_load_model(model, str(preset.get("context", "128k")), preset.get("drafter"))
+        if problem:
+            raise ValueError(problem)
+        stage = magnitude.model_residency(model) or stage
+    if stage and stage != "Loaded":
+        config.info("Ожидаю готовности модели Magnitude…")
+        for attempt in range(300):
+            time.sleep(1)
+            stage = magnitude.model_residency(model)
+            if stage == "Loaded":
+                break
+            if stage != "Loading" and attempt >= 3:
+                raise ValueError(f"Magnitude не загрузил модель ({stage or 'нет данных'}). Проверь ryo logs magnitude.")
+        else:
+            raise ValueError("Истекло время ожидания модели. Проверь ryo logs magnitude.")
+    return model
+
+
+def setup(cfg, name):
+    """An explicit setup action owns the lock through download, activation and profile update."""
+    with lock():
+        freehand.read_config()
+        if config.magnitude_endpoint(cfg)[0] not in ("127.0.0.1", "localhost"):
+            raise ValueError("Установка рассчитана на локальный Magnitude.")
+        preset_name = config.load_state().get("active_preset") or cfg["general"].get("default_preset", "agent")
+        preset = cfg["presets"].get(preset_name, {})
+        if name == "basalt":
+            if selected_download():
+                raise ValueError("Дождись завершения загрузки Magnitude.")
+            if not systemd.is_active(BASE):
+                path = basalt.pack_path()
+                if path and path.is_file():
+                    basalt.check_pack(path)
+                config.info("Устанавливаю Basalt и проверяю среду NVIDIA…")
+                basalt.install(complete=True)
+                if path and path.is_file():
+                    config.info(f"Использую настроенный пакет {path.name}.")
+                else:
+                    basalt.pull("auto")
+            return _switch_locked(cfg, name, preset=preset)
+        ref = preset.get("hf_repo")
+        if not isinstance(ref, str) or not ref.strip() or ref.startswith("-"):
+            raise ValueError(f"Для пресета {preset_name} нужен hf_repo в presets.toml.")
+        config.info(f"Устанавливаю Magnitude для пресета {preset_name}…")
+        install_magnitude()
+        return _switch_locked(cfg, name, preset=preset)
 
 
 def compare(cfg, hint):
@@ -225,6 +361,11 @@ def command(cfg, args):
             case ["install", "basalt"]:
                 with lock():
                     basalt.install()
+            case ["install", "magnitude"]:
+                with lock():
+                    install_magnitude()
+            case ["setup", ("basalt" | "magnitude") as name]:
+                return setup(cfg, name)
             case ["configure", "basalt", path]:
                 with lock():
                     basalt.configure(Path(path))
@@ -232,7 +373,7 @@ def command(cfg, args):
                 with lock():
                     basalt.pull(args[2] if len(args) == 3 else "auto")
             case _:
-                raise ValueError("ryo engine list|status|recommend|install basalt|configure basalt FILE|"
+                raise ValueError("ryo engine list|status|recommend|setup NAME|install NAME|configure basalt FILE|"
                                  "pull basalt [auto|6|8|12|16|24]|use basalt|use magnitude|benchmark [ID]")
     except subprocess.CalledProcessError as exc:
         raise ValueError(f"Ошибка {exc.cmd[0]} (код {exc.returncode})") from exc

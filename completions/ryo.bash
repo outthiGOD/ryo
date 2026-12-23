@@ -13,11 +13,11 @@ _ryo_completions() {
     fi
 
     case "$prev" in
-        engine) COMPREPLY=( $(compgen -W "list status recommend install configure pull use benchmark" -- "$cur") ) ;;
-        install|configure|pull|use)
+        engine) COMPREPLY=( $(compgen -W "list status recommend setup install configure pull use benchmark" -- "$cur") ) ;;
+        setup|install|configure|pull|use)
             if [[ ${COMP_WORDS[1]} == engine ]]; then
                 local names=basalt
-                [[ $prev == use ]] && names="magnitude basalt"
+                [[ $prev == use || $prev == setup || $prev == install ]] && names="magnitude basalt"
                 COMPREPLY=( $(compgen -W "$names" -- "$cur") )
             fi ;;
         preset|presets)
@@ -64,7 +64,8 @@ _ryo_completions() {
         menu)
             COMPREPLY=( $(compgen -W "--plain --dmenu --tab" -- "$cur") )
             ;;
-        addons) COMPREPLY=( $(compgen -W "list install remove sync" -- "$cur") ) ;;
+        addons) COMPREPLY=( $(compgen -W "list check install remove sync" -- "$cur") ) ;;
+        check) [[ ${COMP_WORDS[2]} == addons ]] && COMPREPLY=( $(compgen -W "--online" -- "$cur") ) ;;
         security) COMPREPLY=( $(compgen -W "low medium high" -- "$cur") ) ;;
         freehand|fh)
             COMPREPLY=( $(compgen -W "open start stop restart use status security addons" -- "$cur") )

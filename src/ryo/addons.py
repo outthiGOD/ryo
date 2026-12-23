@@ -10,6 +10,12 @@ from pathlib import Path
 from . import __version__, config, freehand
 
 BUNDLE = Path(__file__).with_name("skills")
+EXPECTED_TOOLS = {
+    "ryo-system": {"services", "resources"},
+    "ryo-git": {"status", "changes", "history"},
+    "context-mode": {"ctx_index", "ctx_search", "ctx_stats"},
+    "context7": {"resolve-library-id", "query-docs"},
+}
 
 
 def skills():
@@ -187,14 +193,68 @@ def ensure_defaults():
         config.warn(f"Не удалось настроить дополнения FreeHand: {exc}")
 
 
+def check(*, online=False):
+    """Ask the installed FreeHand client what it can discover. Never invoke custom servers."""
+    client = config.find_bin("freehand")
+    if not client:
+        raise ValueError("Не найден freehand. Установи FreeHand через install.sh.")
+    state = read_state()
+    current = freehand.read_config().get("mcp_servers", {})
+    if not isinstance(current, dict):
+        raise ValueError("mcp_servers должен быть объектом JSON")
+    result = config.run_cmd([client, "skills"], timeout=15)
+    if result.returncode:
+        raise ValueError("Не удалось получить список навыков через freehand skills.")
+    lines = result.stdout.splitlines()
+    found = {line.split()[0]: lines[i+1].strip() for i, line in enumerate(lines[:-1])
+             if line.strip() and not line.startswith(" ") and lines[i+1].startswith("    ")}
+    failed = False
+    for name in skills():
+        if name in state.get("disabled", []):
+            print(f"{name}: отключено")
+            continue
+        path = config.freehand_dir() / "skills" / name / "SKILL.md"
+        if found.get(name) != str(path) or not path.is_file():
+            print(f"{name}: FreeHand не видит навык по пути {path}")
+            failed = True
+        else:
+            print(f"{name}: найден в FreeHand")
+    for name, spec in servers().items():
+        if name in state.get("disabled", []):
+            print(f"{name}: отключено")
+        elif name not in current:
+            print(f"{name}: отсутствует в конфигурации")
+            failed = True
+        elif state.get("owned", {}).get(name) != fingerprint(current[name]):
+            print(f"{name}: пользовательская настройка, запуск пропущен")
+        elif current[name] != spec:
+            print(f"{name}: устаревшая команда, выполни ryo fh addons sync")
+            failed = True
+        elif name == "context7" and not online:
+            print("context7: сетевой запрос пропущен, для проверки добавь --online")
+        else:
+            reply = config.run_cmd([client, "mcp", "tools", name], timeout=20)
+            tools = {row.split()[0] for row in reply.stdout.splitlines() if row.strip()}
+            missing = EXPECTED_TOOLS[name] - tools
+            if reply.returncode or missing:
+                hint = " Проверь Node.js ≥ 24.15." if name == "context-mode" else ""
+                print(f"{name}: ошибка MCP (код {reply.returncode}), нет инструментов {', '.join(sorted(missing))}.{hint}")
+                failed = True
+            else:
+                print(f"{name}: доступны {', '.join(sorted(EXPECTED_TOOLS[name]))}")
+    return int(failed)
+
+
 def command(args):
+    if args in (["check"], ["check", "--online"]):
+        return check(online="--online" in args)
     if args == ["sync"]:
         for row in sync("sync"):
             print(row)
         return 0
     action = args[0] if args else "list"
     if action not in ("list", "install", "remove") or len(args) > 2:
-        raise ValueError("ryo fh addons [list|sync|install|remove] [имя]")
+        raise ValueError("ryo fh addons [list|sync|install|remove] [имя] или check [--online]")
     for row in sync(action, args[1] if len(args) > 1 else None):
         print(row)
     if action != "list":
