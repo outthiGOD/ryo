@@ -12,7 +12,7 @@ import tempfile
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import config, magnitude
+from . import basalt, config, magnitude
 
 
 def log_event(action: str, result: int) -> None:
@@ -130,11 +130,15 @@ def verify_models(root: Path) -> list[str]:
 
 
 def deep_checks(cfg, add):
-    root = magnitude.magnitude_models_dir()
-    add("models_dir", root.is_dir(), str(root))
-    if root.is_dir():
-        issues = verify_models(root)
-        add("gguf", not issues, "; ".join(issues[:5]) or "Заголовки и номера частей в порядке")
+    if config.engine_disabled() or basalt.selected():
+        add("models_dir", None, "Magnitude не выбран; каталог GGUF не требуется")
+        add("gguf", None, "проверка GGUF пропущена")
+    else:
+        root = magnitude.magnitude_models_dir()
+        add("models_dir", root.is_dir(), str(root))
+        if root.is_dir():
+            issues = verify_models(root)
+            add("gguf", not issues, "; ".join(issues[:5]) or "Заголовки и номера частей в порядке")
     for name in ("zenity", "ryo-guard", "ryo-audit"):
         path = shutil.which(name)
         add(name, bool(path), path or "не найден в PATH")

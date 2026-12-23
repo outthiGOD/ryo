@@ -312,8 +312,7 @@ class Regressions(unittest.TestCase):
 
     def test_freehand_timeout_does_not_open_stale_url(self):
         with patch("ryo.addons.ensure_defaults"), patch.object(systemd, "is_active", return_value=True), \
-                patch.object(systemd, "port_open", return_value=False), patch.object(freehand.time, "time", side_effect=[0, 25]), \
-                patch.object(freehand, "run_cmd", return_value=subprocess.CompletedProcess([], 0, "http://localhost:8123/")), \
+                patch.object(systemd, "port_open", return_value=False), patch.object(freehand.time, "monotonic", side_effect=[0, 25]), \
                 patch.object(cli, "open_url") as browser:
             self.assertEqual(cli.main(["fh", "open"]), 1)
             browser.assert_not_called()

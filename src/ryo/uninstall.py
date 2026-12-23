@@ -38,7 +38,8 @@ FILES = (
 TREES = (".local/share/ryo", ".local/share/ryo.previous", ".local/share/ryo.recovery")
 PURGE = (".config/ryo", ".local/state/ryo", ".cache/ryo", ".local/share/ryo-basalt")
 LOCKS = (".local/share/.ryo-update.lock", ".local/state/ryo/engine.lock")
-MCP_NAMES = {"ryo-system", "ryo-git", "context-mode", "context7"}
+MCP_NAMES = {"ryo-system", "ryo-git", "context-mode", "context7", "ryo-data", "ryo-time"}
+COMMAND_FILES = {"command/ryo-handoff": ".freehand/commands/ryo-handoff.md"}
 SUDOERS = "/etc/sudoers.d/90-ryo"
 AGENTS_BEGIN = "<!-- ryo:begin -->"
 AGENTS_END = "<!-- ryo:end -->"
@@ -189,7 +190,9 @@ def manifest_files(home: Path, owned: dict):
             raise CleanupError("Некорректный fingerprint в ryo manifest; файлы сохранены.")
         if key in MCP_NAMES:
             continue
-        if key in ("unslop", "public-apis") or re.fullmatch(r"ryo-[a-zA-Z0-9_-]+", key):
+        if key in COMMAND_FILES:
+            rows.append((key, owned_path(home, COMMAND_FILES[key], shared=True), digest, False))
+        elif key in ("unslop", "public-apis") or re.fullmatch(r"ryo-[a-zA-Z0-9_-]+", key):
             rows.append((key, owned_path(home, f".freehand/skills/{key}/SKILL.md", shared=True), digest, False))
         elif key.startswith("unslop/"):
             parts = key.split("/")
@@ -438,7 +441,7 @@ def uninstall_tool(home: Path):
 
 def temp_paths(home: Path):
     roots = {
-        ".local/share": "ryo-tmp-update-", ".freehand": "ryo-tmp-", ".magnitude": "ryo-tmp-",
+        ".local/share": "ryo-tmp-update-", ".freehand": "ryo-tmp-", ".freehand/commands": "ryo-tmp-", ".magnitude": "ryo-tmp-",
         ".config/ryo": "ryo-tmp-", ".local/state/ryo": "ryo-tmp-",
         ".local/state/ryo/backups": "ryo-tmp-",
         UNIT_DIR: "ryo-tmp-",
@@ -535,7 +538,7 @@ def main(argv=None):
         for path in [*drops, *links, *[p for p, _ in paths], *temps, *locks]:
             if exists(path):
                 note(f"  удалить {path}")
-        note("  удалить пакет uv tool ryo, если установлен; убрать только свои хуки/блоки/MCP/навыки FreeHand и PATH-блоки")
+        note("  удалить пакет uv tool ryo, если установлен; убрать только свои хуки/блоки/MCP/навыки/команды FreeHand и PATH-блоки")
         if opts.purge:
             note("  ВНИМАНИЕ: будут удалены настройки ryo, журнал аудита, резервные копии и стандартные модели Basalt!")
         else:

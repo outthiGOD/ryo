@@ -89,17 +89,13 @@ def wait_for_port(host: str, port: int, timeout_s: float = 30.0) -> bool:
 
 
 def wait_for_http(urls: list[str], host: str, port: int, timeout_s: float = 30.0) -> bool:
-    """Wait until one of *urls* responds HTTP 2xx, falling back to port check if server omits /health."""
-    deadline = time.time() + timeout_s
-    saw_open_port_since: float | None = None
-    while time.time() < deadline:
+    """Require HTTP 2xx; a listening TCP socket may still return errors."""
+    # host and port are retained for existing callers; only the API responses
+    # establish HTTP readiness.
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
         for url in urls:
             if http_ready(url, timeout=0.8):
-                return True
-        if port_open(host, port, timeout=0.3):
-            if saw_open_port_since is None:
-                saw_open_port_since = time.time()
-            elif time.time() - saw_open_port_since >= 2.0:
                 return True
         time.sleep(0.3)
     return False

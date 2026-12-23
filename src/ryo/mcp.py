@@ -1,10 +1,10 @@
-"""Small, on-demand FreeHand stdio servers. Only fixed tools, no shell or path parameters."""
+"""Small, on-demand FreeHand stdio servers. Fixed read-only tools, no shell or user-supplied path parameters."""
 from __future__ import annotations
 
 import json
 import sys
 
-from . import __version__, basalt, config, magnitude
+from . import __version__, basalt, config, local_tools, magnitude
 
 
 def resources():
@@ -42,15 +42,17 @@ def history():
     return git("log", "-8", "--no-show-signature", "--format=%h %as %s")
 
 
+NO_ARGS = local_tools.schema({})
 TOOLS = {
+    **local_tools.TOOLS,
     "ryo-system": {
-        "resources": ("Local GPU, VRAM, available RAM and disk space.", resources),
-        "services": ("User service states for Magnitude, Basalt, FreeHand and ComfyUI.", services),
+        "resources": ("Local GPU, VRAM, available RAM and disk space.", resources, NO_ARGS),
+        "services": ("User service states for Magnitude, Basalt, FreeHand and ComfyUI.", services, NO_ARGS),
     },
     "ryo-git": {
-        "status": ("Branch and working tree status in the current trusted repository.", status),
-        "changes": ("Staged and unstaged diff statistics, without patch contents.", changes),
-        "history": ("Last eight commit subjects with dates and short IDs.", history),
+        "status": ("Branch and working tree status in the current trusted repository.", status, NO_ARGS),
+        "changes": ("Staged and unstaged diff statistics, without patch contents.", changes, NO_ARGS),
+        "history": ("Last eight commit subjects with dates and short IDs.", history, NO_ARGS),
     },
 }
 
@@ -71,17 +73,18 @@ def reply(server, message):
     elif method == "tools/list":
         response["result"] = {"tools": [
             {"name": name, "description": desc, "annotations": {"readOnlyHint": True},
-             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}
-            for name, (desc, _) in tools.items()
+             "inputSchema": spec}
+            for name, (desc, _, spec) in tools.items()
         ]}
     elif method == "tools/call":
         params = message.get("params")
         name = params.get("name") if isinstance(params, dict) else None
-        if not isinstance(name, str) or name not in tools or params.get("arguments", {}) != {}:
-            response["error"] = {"code": -32602, "message": "Expected a known tool and empty arguments"}
+        args = params.get("arguments", {}) if isinstance(params, dict) else None
+        if not isinstance(name, str) or name not in tools or not local_tools.valid_args(args, tools[name][2]):
+            response["error"] = {"code": -32602, "message": "Unknown tool or invalid tool arguments"}
         else:
             try:
-                text = json.dumps(tools[name][1](), ensure_ascii=False)
+                text = json.dumps(tools[name][1](**args), ensure_ascii=False)
                 failed = False
             except (OSError, ValueError) as exc:
                 text, failed = str(exc), True
@@ -94,10 +97,18 @@ def reply(server, message):
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in TOOLS:
         return 2
-    for line in sys.stdin:
+    # Bound one JSONL frame before decoding. A 64-K-character payload encoded as
+    # JSON escapes still fits; an oversized frame is discarded through its newline.
+    source = sys.stdin.buffer
+    limit = 1024 * 1024
+    while line := source.readline(limit + 1):
         try:
-            answer = reply(sys.argv[1], json.loads(line))
-        except ValueError:
+            if len(line) > limit:
+                while line and not line.endswith(b"\n"):
+                    line = source.readline(limit + 1)
+                raise ValueError("Message too large")
+            answer = reply(sys.argv[1], local_tools.bounded_json(line.decode("utf-8")))
+        except (ValueError, RecursionError):
             answer = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON"}}
         if answer is not None:
             print(json.dumps(answer), flush=True)

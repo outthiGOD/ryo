@@ -20,6 +20,8 @@ _ryo_completions() {
                 [[ $prev == setup || $prev == install ]] && names="magnitude basalt"
                 [[ $prev == use ]] && names="magnitude basalt off"
                 COMPREPLY=( $(compgen -W "$names" -- "$cur") )
+            elif [[ ${COMP_WORDS[2]} == addons && $prev == install ]]; then
+                COMPREPLY=( $(compgen -W "ryo-debug ryo-tdd ryo-review ryo-feedback ryo-verify ryo-docs ryo-linux ryo-gpu ryo-comfy ryo-context unslop public-apis ryo-system ryo-git context-mode context7 ryo-table-check ryo-config-merge ryo-release-notes ryo-data ryo-time ryo-handoff" -- "$cur") )
             fi ;;
         preset|presets)
             presets="list edit agent deep chat fast"
@@ -65,6 +67,7 @@ _ryo_completions() {
         menu)
             COMPREPLY=( $(compgen -W "--plain --dmenu --tab" -- "$cur") )
             ;;
+        list|remove) [[ ${COMP_WORDS[2]} == addons ]] && COMPREPLY=( $(compgen -W "ryo-debug ryo-tdd ryo-review ryo-feedback ryo-verify ryo-docs ryo-linux ryo-gpu ryo-comfy ryo-context unslop public-apis ryo-system ryo-git context-mode context7 ryo-table-check ryo-config-merge ryo-release-notes ryo-data ryo-time ryo-handoff" -- "$cur") ) ;;
         addons) COMPREPLY=( $(compgen -W "list check install remove sync" -- "$cur") ) ;;
         check) [[ ${COMP_WORDS[2]} == addons ]] && COMPREPLY=( $(compgen -W "--online" -- "$cur") ) ;;
         security) COMPREPLY=( $(compgen -W "low medium high" -- "$cur") ) ;;

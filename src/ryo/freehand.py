@@ -10,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlsplit
 
 try:
     import fcntl
@@ -34,7 +35,6 @@ from ryo.config import (
     parse_context_tokens,
     prompts_dir,
     require_local_engine,
-    run_cmd,
     warn,
 )
 
@@ -672,6 +672,36 @@ def use_connection(selector: str) -> tuple[bool, str]:
         return True, name
 
 
+def _parse_web_url(url: str):
+    """Accept only an explicit loopback HTTP(S) address from our wrapper."""
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost")
+                or parsed.port is None or parsed.username is not None or parsed.password is not None
+                or any(c.isspace() for c in url)):
+            return None
+        return parsed
+    except ValueError:
+        return None
+
+
+def web_url(*, public_only=False):
+    path = freehand_url_file()
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        url = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    parsed = _parse_web_url(url)
+    if parsed is None:
+        return None
+    if public_only:
+        # Never put a session token in shared status or diagnostic output.
+        return f"{parsed.scheme}://{parsed.hostname}:{parsed.port}/"
+    return url
+
+
 def ensure_web_running(cfg: dict[str, Any]) -> str:
     from . import addons
     addons.ensure_defaults()
@@ -680,19 +710,13 @@ def ensure_web_running(cfg: dict[str, Any]) -> str:
         info("Запускаю FreeHand Web...")
         systemd.start(SVC_FREEHAND)
 
-    url_path = freehand_url_file()
-    deadline = time.time() + 20.0
-    while time.time() < deadline:
-        if url_path.is_file() and systemd.port_open("127.0.0.1", port):
-            url = url_path.read_text(encoding="utf-8").strip()
-            if url:
-                return url
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        url = web_url()
+        if url and _parse_web_url(url).port == port and systemd.is_active(SVC_FREEHAND) and systemd.port_open("127.0.0.1", port):
+            return url
         time.sleep(0.25)
 
     if not systemd.is_active(SVC_FREEHAND) or not systemd.port_open("127.0.0.1", port):
         raise ValueError(f"FreeHand не запустился на порту {port}. Проверь ryo logs freehand.")
-    res = run_cmd(["journalctl", "--user", "-u", SVC_FREEHAND, "-n", "40", "--no-pager"])
-    m = re.findall(r"https?://(?:127\.0\.0\.1|localhost):\d+/\S*", res.stdout)
-    if m:
-        return m[-1]
-    return f"http://127.0.0.1:{port}/"
+    raise ValueError("FreeHand слушает порт, но актуальная ссылка не получена. Выполни ryo fh restart и повтори запуск.")

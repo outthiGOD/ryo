@@ -208,7 +208,9 @@ sys.addaudithook(guard)
                             "hooks": {"pre_bash": [{"command": "ryo-guard"}, {"command": "other-guard --flag"}],
                                       "post_bash": [{"command": "python3 -m ryo.audit"}, {"command": "other-audit"}]},
                             "mcp_servers": {"custom-server": {"command": "fixture-tool"}, "ryo-system": {"command": "synthetic-owned-tool"},
-                                            "ryo-git": {"command": "synthetic-user-modified-tool"}},
+                                            "ryo-git": {"command": "synthetic-user-modified-tool"},
+                                            "ryo-data": {"command": "synthetic-data-tool"},
+                                            "ryo-time": {"command": "synthetic-user-time-tool"}},
                             "other": {"setting": 42}}
         self.put(".freehand/config.json", json.dumps(self.user_config, ensure_ascii=False))
         self.put(".freehand/AGENTS.md", "Before user instructions\n\n<!-- ryo:begin -->\nryo-managed instructions\n<!-- ryo:end -->\n\nAfter user instructions\n")
@@ -232,7 +234,14 @@ sys.addaudithook(guard)
         self.put(".freehand/skills/ryo-debug/SKILL.md", "synthetic user-edited skill")
         self.put(".freehand/skills/unslop/references/rtl.md", "synthetic managed asset")
         self.put(".freehand/skills/unslop/references/cjk.md", "synthetic user-edited asset")
-        owned = {"ryo-docs": fingerprint("synthetic managed skill"),
+        self.put(".freehand/commands/ryo-handoff.md", "synthetic managed command")
+        self.put(".freehand/skills/ryo-table-check/SKILL.md", "synthetic managed optional skill")
+        self.put(".freehand/commands/ryo-tmp-command-fixture/file")
+        owned = {"command/ryo-handoff": fingerprint("synthetic managed command"),
+                 "ryo-data": fingerprint(self.user_config["mcp_servers"]["ryo-data"]),
+                 "ryo-time": fingerprint({"command": "old-time-tool"}),
+                 "ryo-table-check": fingerprint("synthetic managed optional skill"),
+                 "ryo-docs": fingerprint("synthetic managed skill"),
                  "ryo-debug": fingerprint("original managed skill"),
                  "ryo-system": fingerprint(self.user_config["mcp_servers"]["ryo-system"]),
                  "ryo-git": fingerprint({"command": "old-managed-command"}),
@@ -248,6 +257,7 @@ sys.addaudithook(guard)
             ".freehand/config.json.bak": "external backup",
             ".freehand/config.lock": "shared lock",
             ".freehand/chats/keep.json": "user chat",
+            ".freehand/commands/user-command.md": "user command",
             ".freehand/skills/user-skill/SKILL.md": "user skill",
             ".freehand/skills/ryo-debug/SKILL.md": "synthetic user-edited skill",
             ".freehand/skills/unslop/references/cjk.md": "synthetic user-edited asset",
@@ -315,6 +325,7 @@ sys.addaudithook(guard)
         self.assertEqual(data["active_connection"], "external")
         self.assertEqual(data["mcp_servers"]["custom-server"], self.user_config["mcp_servers"]["custom-server"])
         self.assertEqual(data["mcp_servers"]["ryo-git"], self.user_config["mcp_servers"]["ryo-git"])
+        self.assertEqual(data["mcp_servers"]["ryo-time"], self.user_config["mcp_servers"]["ryo-time"])
         self.assertEqual(data["other"], self.user_config["other"])
         self.assertEqual(data["model"], self.user_config["model"])
 
@@ -323,6 +334,10 @@ sys.addaudithook(guard)
         self.assertEqual(data["hooks"]["pre_bash"], [{"command": "other-guard --flag"}])
         self.assertEqual(data["hooks"]["post_bash"], [{"command": "other-audit"}])
         self.assertNotIn("ryo-system", data["mcp_servers"])
+        self.assertNotIn("ryo-data", data["mcp_servers"])
+        self.assertFalse((self.home / ".freehand/commands/ryo-handoff.md").exists())
+        self.assertFalse((self.home / ".freehand/commands/ryo-tmp-command-fixture").exists())
+        self.assertFalse((self.home / ".freehand/skills/ryo-table-check/SKILL.md").exists())
         self.assertFalse((self.home / ".freehand/skills/ryo-docs/SKILL.md").exists())
         self.assertFalse((self.home / ".freehand/skills/unslop/references/rtl.md").exists())
         self.assertFalse(any(row[0] == "ryo" for row in self.calls()), "uninstall must not depend on executing an installed CLI")
@@ -372,6 +387,13 @@ sys.addaudithook(guard)
         second = self.execute("--purge", "--yes")
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         self.assertEqual(self.snapshot(), after)
+
+    def test_edited_optional_command_is_preserved(self):
+        self.put(".freehand/commands/ryo-handoff.md", "user edited command")
+        proc = self.execute("--yes")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual((self.home / ".freehand/commands/ryo-handoff.md").read_text(), "user edited command")
+        self.assert_user_data_preserved()
 
     def test_optional_scopes_remain_explicit_and_precise(self):
         proc = self.execute("--purge", "--remove-comfyui", "--remove-magnitude-models", "--yes")

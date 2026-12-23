@@ -51,7 +51,7 @@ def is_reachable(cfg: dict[str, Any]) -> bool:
     host, port, base = magnitude_endpoint(cfg)
     return systemd.http_ready(f"http://{host}:{port}/health", timeout=0.6) or systemd.http_ready(
         f"{base}/models", timeout=0.6
-    ) or systemd.port_open(host, port, timeout=0.4)
+    )
 
 
 def api_models(cfg: dict[str, Any]) -> list[str]:

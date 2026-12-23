@@ -30,7 +30,6 @@ from ryo.config import (
     extra_rules_file,
     find_bin,
     freehand_config_file,
-    freehand_url_file,
     info,
     load_config,
     load_config_safe,
@@ -983,8 +982,8 @@ def cmd_comfy(cfg: dict[str, Any], args: list[str]) -> int:
     if args and args[0] == "stop":
         info("Останавливаю ComfyUI...")
         systemd.stop(SVC_COMFYUI)
-        ok("ComfyUI остановлен, RTX 5070 полностью свободна.")
-        notify.send("ryo — ComfyUI остановлен", "RTX 5070 освобождена.")
+        ok("ComfyUI остановлен.")
+        notify.send("ryo — ComfyUI остановлен", "Потребление VRAM можно проверить через ryo status.")
         return 0
 
     comfy_dir = Path(str(general.get("comfyui_dir", "~/.local/share/comfyui"))).expanduser()
@@ -1001,7 +1000,7 @@ def cmd_comfy(cfg: dict[str, Any], args: list[str]) -> int:
         systemd.start(SVC_COMFYUI)
 
     info(f"Жду готовности ComfyUI на http://127.0.0.1:{port} ...")
-    if not systemd.wait_for_port("127.0.0.1", port, timeout_s=45.0):
+    if not systemd.wait_for_http([f"http://127.0.0.1:{port}/system_stats"], "127.0.0.1", port, timeout_s=45.0):
         err("ComfyUI не успел подняться. Проверь логи: ryo logs comfy")
         return 1
 
@@ -1096,8 +1095,7 @@ def collect_status(cfg: dict[str, Any]) -> dict[str, Any]:
     mag_up = mag_svc or (selected != "off" and magnitude.is_reachable(cfg))
     fh_up = systemd.is_active(SVC_FREEHAND)
     comfy_up = systemd.is_active(SVC_COMFYUI)
-    ufile = freehand_url_file()
-    fh_url = ufile.read_text(encoding="utf-8").strip() if ufile.is_file() else None
+    fh_url = freehand.web_url(public_only=True)
     basalt_up = systemd.is_active(basalt.UNIT)
     if selected == "off":
         loaded, models = None, []
@@ -1369,7 +1367,7 @@ def cmd_doctor(cfg: dict[str, Any], cfg_error: str | None, args: list[str]) -> i
         except (ValueError, OSError) as exc:
             add("basalt_pack", False if basalt.selected() else None, str(exc))
     m_bin = find_bin("magnitude")
-    add("magnitude_cli", None if local_off else bool(m_bin), m_bin or "не найден")
+    add("magnitude_cli", None if local_off or basalt.selected() else bool(m_bin), m_bin or "не найден")
 
     f_bin = find_bin("freehand")
     add("freehand_cli", bool(f_bin), f_bin or "не найден")
@@ -1472,8 +1470,8 @@ def print_help() -> None:
   ryo                          Открыть FreeHand Web + загрузить модель (если спит)
   ryo --no-model               Открыть FreeHand Web без автозагрузки модели
   ryo apis <query> [--https] [--no-auth]  Локальный поиск API
-  ryo fh addons [list|sync|install|remove] [имя]  Навыки и MCP FreeHand
-  ryo fh addons check [--online]  Проверить навыки и MCP, с --online также Context7
+  ryo fh addons [list|sync|install|remove] [имя]  Навыки, MCP и команды FreeHand
+  ryo fh addons check [--online]  Проверить дополнения и конфликты, с --online также Context7
   ryo freehand security [low|medium|high]  Показать или сменить уровень защиты
   ryo freehand [open|start|stop|restart|use|status]
                                Управление FreeHand отдельно от модели

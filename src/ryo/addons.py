@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
 
-from . import __version__, config, freehand
+from . import __version__, addon_conflicts as conflicts, config, freehand, local_tools
 
 BUNDLE = Path(__file__).with_name("skills")
+OPTIONAL = frozenset({"ryo-table-check", "ryo-config-merge", "ryo-release-notes", "ryo-handoff", *local_tools.TOOLS})
 EXPECTED_TOOLS = {
+    **{name: set(tools) for name, tools in local_tools.TOOLS.items()},
     "ryo-system": {"services", "resources"},
     "ryo-git": {"status", "changes", "history"},
     "context-mode": {"ctx_index", "ctx_search", "ctx_stats"},
@@ -35,9 +38,22 @@ def skills():
 def servers():
     # The current directory may be an untrusted repository. Use isolated Python.
     local = {name: {"command": sys.executable, "args": ["-I", "-m", "ryo.mcp", name]}
-             for name in ("ryo-system", "ryo-git")}
+             for name in ("ryo-system", "ryo-git", *local_tools.TOOLS)}
     local["context-mode"] = {"command": sys.executable, "args": ["-I", "-m", "ryo.context_mode"]}
     return {**local, "context7": {"url": "https://mcp.context7.com/mcp"}}
+
+
+def commands():
+    # Native FreeHand command template, not an executable hook or third-party package.
+    return {"ryo-handoff": """---
+description: Краткая сводка текущей работы для следующего сеанса без записи файлов.
+---
+Подготовь в чате краткую передачу дела по материалам текущего диалога:
+цель, что изменено, чем проверено, что осталось неизвестным и следующий шаг.
+Отделяй проверенные результаты от предположений; не выдумывай выполненные команды.
+Не запускай инструменты, не записывай файлы, не включай секреты и личные данные.
+Тема или акцент: $ARGUMENTS
+"""}
 
 
 def manifest():
@@ -59,6 +75,8 @@ def write(path: Path, text: str):
 
 
 def read_state():
+    if manifest().is_symlink() or manifest().parent.is_symlink():
+        raise ValueError("Манифест дополнений содержит символическую ссылку")
     if not manifest().exists():
         return {}
     state = json.loads(manifest().read_text(encoding="utf-8"))
@@ -101,6 +119,8 @@ def unslop_assets(folder, owned, removing):
 
 def sync(action="auto", selection=None):
     """Update only previously managed content. Manual removals survive auto-upgrades."""
+    if any(p.is_symlink() for p in (config.freehand_dir(), config.freehand_lock_file(), manifest(), manifest().parent)):
+        raise ValueError("Настройки дополнений содержат символическую ссылку, операция отменена")
     with freehand.config_lock():
         state = read_state()
         if action == "auto" and state.get("version") == __version__ and state.get("python") == sys.executable:
@@ -108,7 +128,7 @@ def sync(action="auto", selection=None):
         owned = state.get("owned", {})
         disabled = set(state.get("disabled", []))
         cfg_path = config.freehand_config_file()
-        if action != "list" and any(path.is_symlink() for path in
+        if any(path.is_symlink() for path in
                                     (cfg_path, cfg_path.with_suffix(".tmp"), cfg_path.with_suffix(".json.bak"))):
             raise ValueError("Конфигурация FreeHand содержит ссылку, автоматическая запись отменена")
         fh = freehand.read_config()
@@ -117,62 +137,102 @@ def sync(action="auto", selection=None):
             raise ValueError("mcp_servers должен быть объектом JSON")
         before = current.copy()
         docs = skills()
-        plugins = servers()
-        entries = {**docs, **plugins}
+        shortcuts = commands()
+        registry = servers()
+        entries = {**docs, **registry, **shortcuts}
+        local_skills = conflicts.skill_paths(config.freehand_dir() / "skills", set(docs) | set(shortcuts))
+        local_commands = conflicts.command_paths([config.freehand_dir() / "commands"], set(docs) | set(shortcuts))
         if selection is not None and selection not in entries:
             raise ValueError(f"Неизвестное дополнение: {selection}")
-        root = config.freehand_dir() / "skills"
         rows = []
         for name, desired in entries.items():
             if selection and name != selection:
                 continue
-            is_skill = name in docs
-            path = root / name / "SKILL.md"
-            if is_skill and (root.is_symlink() or path.parent.is_symlink() or path.is_symlink()):
-                rows.append(f"{name}: символическая ссылка, пропущено")
-                continue
-            if is_skill:
+            key = "command/" + name if name in shortcuts else name
+            path = None
+            if name in docs:
+                path = config.freehand_dir() / "skills" / name / "SKILL.md"
+            elif name in shortcuts:
+                path = config.freehand_dir() / "commands" / (name + ".md")
+            if path is not None:
+                if any(p.is_symlink() for p in (path, path.parent, path.parent.parent)):
+                    rows.append(f"{name}: символическая ссылка, пропущено")
+                    continue
                 exists = path.exists()
-                actual = path.read_text(encoding="utf-8") if exists else None
+                if exists and not path.is_file():
+                    rows.append(f"{name}: не обычный файл, пропущено")
+                    continue
+                try:
+                    actual = path.read_text(encoding="utf-8") if exists else None
+                except UnicodeError:
+                    rows.append(f"{name}: пользовательская версия сохранена")
+                    continue
             else:
                 exists = name in current
                 actual = current.get(name)
-            managed = exists and owned.get(name) == fingerprint(actual)
+            managed = exists and owned.get(key) == fingerprint(actual)
+            aliases = conflicts.server_aliases(name, actual if exists else desired, current) if name in registry else []
+            shadows = ([p for p in local_skills[name] if p != path] if name in docs or name in shortcuts else [])
+            if name in shortcuts or name in docs:
+                shadows.extend(p for p in local_commands[name] if p != path)
             if action == "list":
                 if exists:
                     status = "установлено" if managed else "пользовательское"
                 else:
-                    status = "отключено" if name in disabled else "нет"
+                    status = "отключено" if name in disabled else ("по выбору (не установлено)" if name in OPTIONAL else "нет")
+                if aliases:
+                    status += "; совпадающая конфигурация MCP: " + conflicts.alias_text(aliases)
+                if shadows:
+                    status += "; совпадающее/возможное имя навыка/команды: " + ", ".join(repr(str(p)) for p in shadows)
                 rows.append(f"{name}: {status}")
                 continue
             if action == "remove":
                 disabled.add(name)
-            elif action == "install":
+            elif action == "install" and (name not in OPTIONAL or selection == name):
                 disabled.discard(name)
-            elif name in owned and not exists:
+            elif key in owned and not exists:
                 disabled.add(name)
 
+            # Keep canonical existing entries, since bundled skills refer to their
+            # names. Never claim/remove a user alias. Do not create a second
+            # equivalent MCP connection or mask a user's same-named shortcut.
+            if not exists and name not in disabled and (aliases or shadows):
+                reason = ("совпадающая конфигурация MCP: " + conflicts.alias_text(aliases) if aliases else
+                          "совпадающее имя пользовательского навыка/команды")
+                if action == "install" and selection == name:
+                    raise ValueError(f"{name}: не подключено повторно ({reason}). Пользовательская конфигурация сохранена.")
+                rows.append(f"{name}: не подключено повторно ({reason})")
+                continue
+            if name in OPTIONAL and not exists and key not in owned and name not in disabled and not (action == "install" and selection == name):
+                rows.append(f"{name}: по выбору (не установлено)")
+                continue
             if exists and not managed:
-                rows.append(f"{name}: пользовательская версия сохранена")
+                rows.append(f"{name}: пользовательская версия сохранена; ryo не может отключить её" if name in disabled else
+                            f"{name}: пользовательская версия сохранена")
                 continue
             if name == "unslop":
                 unslop_assets(path.parent, owned, name in disabled)
             if name in disabled:
                 if managed:
-                    if is_skill:
+                    if path is not None:
                         path.unlink()
                     else:
                         del current[name]
-                owned.pop(name, None)
+                owned.pop(key, None)
                 rows.append(f"{name}: отключено")
                 continue
             if actual != desired:
-                if is_skill:
+                if path is not None:
                     write(path, desired)
                 else:
                     current[name] = desired
-            owned[name] = fingerprint(desired)
-            rows.append(f"{name}: установлено")
+            owned[key] = fingerprint(desired)
+            info = f"{name}: установлено"
+            if aliases:
+                info += "; совпадающая конфигурация MCP: " + conflicts.alias_text(aliases)
+            if shadows:
+                info += "; совпадающее имя пользовательского навыка/команды"
+            rows.append(info)
         if action != "list":
             if before != current:
                 fh["mcp_servers"] = current
@@ -195,11 +255,28 @@ def ensure_defaults():
 
 def check(*, online=False):
     """Ask the installed FreeHand client what it can discover. Never invoke custom servers."""
+    # FreeHand may resolve a same-named server from a different home or an ACP session.
+    # Never probe a config other than the one whose ownership we verify below.
+    if os.environ.get("FREEHAND_SESSION") or (os.environ.get("FREEHAND_HOME") and
+            Path(os.environ["FREEHAND_HOME"]).resolve() != config.freehand_dir().resolve()):
+        raise ValueError("Запусти проверку дополнений вне сессии FreeHand, со стандартным каталогом ~/.freehand.")
+    if any(p.is_symlink() for p in (config.freehand_dir(), config.freehand_config_file(), config.freehand_lock_file(),
+                                    config.freehand_dir() / "skills", config.freehand_dir() / "commands")):
+        raise ValueError("Конфигурация FreeHand содержит ссылку, проверка отменена")
     client = config.find_bin("freehand")
     if not client:
         raise ValueError("Не найден freehand. Установи FreeHand через install.sh.")
+    # Same lock as FreeHand config updates: check checks ownership under a
+    # stable registry for cooperating clients. Does not protect direct manual
+    # edits to the JSON file.
+    with freehand.config_lock():
+        return _check_locked(client, online)
+
+
+def _check_locked(client, online):
     state = read_state()
-    current = freehand.read_config().get("mcp_servers", {})
+    fh = freehand.read_config()
+    current = fh.get("mcp_servers", {})
     if not isinstance(current, dict):
         raise ValueError("mcp_servers должен быть объектом JSON")
     result = config.run_cmd([client, "skills"], timeout=15)
@@ -209,24 +286,83 @@ def check(*, online=False):
     found = {line.split()[0]: lines[i+1].strip() for i, line in enumerate(lines[:-1])
              if line.strip() and not line.startswith(" ") and lines[i+1].startswith("    ")}
     failed = False
-    for name in skills():
-        if name in state.get("disabled", []):
-            print(f"{name}: отключено")
+    owned = state.get("owned", {})
+    disabled = set(state.get("disabled", []))
+    docs = skills()
+    shortcuts = commands()
+    names = set(docs) | set(shortcuts)
+    fdir = config.freehand_dir()
+    user_skills = conflicts.skill_paths(fdir / "skills", names)
+    roots = conflicts.cwd_scopes(fh)
+    for scope in roots:
+        for folder in (scope / ".agents/skills", scope / ".freehand/skills"):
+            for name, paths in conflicts.skill_paths(folder, names).items():
+                user_skills[name].extend(p for p in paths if p not in user_skills[name])
+    commands_found = conflicts.command_paths([fdir / "commands", *[p / ".freehand/commands" for p in roots]], names)
+    for name in docs:
+        path = fdir / "skills" / name / "SKILL.md"
+        actual = found.get(name)
+        exists = any(p.is_symlink() for p in (path.parent, path)) or path.exists()
+        if exists and (not path.is_file() or path.parent.is_symlink() or path.is_symlink()):
+            print(f"{name}: пользовательский файл/ссылка, проверка пропущена")
             continue
-        path = config.freehand_dir() / "skills" / name / "SKILL.md"
-        if found.get(name) != str(path) or not path.is_file():
+        matches = user_skills[name]
+        if not exists and (actual or commands_found[name]):
+            print(f"{name}: активен другой навык/команда ({actual or commands_found[name][-1]}), управляемой копии нет")
+            continue
+        if not exists and (name in OPTIONAL and name not in owned or name in disabled):
+            print(f"{name}: " + ("отключено" if name in disabled else "по выбору (не установлено)"))
+            continue
+        if not exists:
             print(f"{name}: FreeHand не видит навык по пути {path}")
+            failed = True
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            print(f"{name}: пользовательский файл не удалось проверить")
+            continue
+        if owned.get(name) != fingerprint(text):
+            print(f"{name}: пользовательская версия, проверка пропущена (не отключена)")
+            continue
+        if name in disabled:
+            print(f"{name}: отмечен отключённым, но файл остался; выполни ryo fh addons remove {name}")
+            failed = True
+        if actual != str(path):
+            print(f"{name}: перекрыт в текущем каталоге ({actual})" if actual else f"{name}: FreeHand не видит навык по пути {path}")
+            failed = True
+        elif len(matches) > 1:
+            print(f"{name}: несколько навыков объявляют одно имя, активен {path}")
+            failed = True
+        elif commands_found[name]:
+            print(f"{name}: навык найден, но /{name} перекрывает команда {commands_found[name][-1]}")
             failed = True
         else:
             print(f"{name}: найден в FreeHand")
     for name, spec in servers().items():
-        if name in state.get("disabled", []):
-            print(f"{name}: отключено")
-        elif name not in current:
-            print(f"{name}: отсутствует в конфигурации")
+        actual = current.get(name)
+        aliases = conflicts.server_aliases(name, actual if name in current else spec, current)
+        if aliases and name in current:
+            print(f"{name}: совпадающая конфигурация MCP у {conflicts.alias_text(aliases)}; пользовательские записи сохранены")
             failed = True
-        elif state.get("owned", {}).get(name) != fingerprint(current[name]):
-            print(f"{name}: пользовательская настройка, запуск пропущен")
+        if name not in current:
+            if name in disabled:
+                print(f"{name}: отключено")
+                if aliases:
+                    print(f"{name}: совпадающий MCP всё ещё подключён как {conflicts.alias_text(aliases)}")
+                    failed = True
+            elif aliases:
+                print(f"{name}: не подключён повторно, совпадающий MCP: {conflicts.alias_text(aliases)}")
+            elif name in OPTIONAL and name not in owned:
+                print(f"{name}: по выбору (не установлено)")
+            else:
+                print(f"{name}: отсутствует в конфигурации")
+                failed = True
+        elif owned.get(name) != fingerprint(actual):
+            print(f"{name}: пользовательская настройка, запуск пропущен (не отключена)")
+        elif name in disabled:
+            print(f"{name}: отмечен отключённым, но подключение осталось; выполни ryo fh addons remove {name}")
+            failed = True
         elif current[name] != spec:
             print(f"{name}: устаревшая команда, выполни ryo fh addons sync")
             failed = True
@@ -242,6 +378,36 @@ def check(*, online=False):
                 failed = True
             else:
                 print(f"{name}: доступны {', '.join(sorted(EXPECTED_TOOLS[name]))}")
+    for name in shortcuts:
+        path = fdir / "commands" / (name + ".md")
+        if path.parent.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+            print(f"{name}: ссылка или не обычный файл, проверка пропущена")
+            continue
+        actual = commands_found[name][-1] if commands_found[name] else None
+        if not path.exists():
+            if actual or name in found:
+                print(f"{name}: активна другая команда/навык ({actual or found[name]}), управляемой копии нет")
+            elif name in disabled or "command/" + name not in owned:
+                print(f"{name}: " + ("отключено" if name in disabled else "по выбору (не установлено)"))
+            else:
+                print(f"{name}: файл команды отсутствует")
+                failed = True
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            print(f"{name}: пользовательскую команду не удалось проверить")
+            continue
+        if owned.get("command/" + name) != fingerprint(text):
+            print(f"{name}: пользовательская команда, проверка пропущена (не отключена)")
+        elif actual != path:
+            print(f"{name}: /{name} перекрыта командой {actual}")
+            failed = True
+        elif len(commands_found[name]) > 1 or name in found:
+            print(f"{name}: несколько команд/навыков объявляют /{name}, активна {path}")
+            failed = True
+        else:
+            print(f"{name}: найден файл команды /{name}")
     return int(failed)
 
 

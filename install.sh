@@ -321,7 +321,7 @@ install -m 644 "$SCRIPT_DIR/systemd/ryo-comfyui.service"  "$UNIT_DIR/ryo-comfyui
 
 systemctl --user daemon-reload
 if command -v loginctl >/dev/null 2>&1; then
-  loginctl enable-linger "$(whoami)" 2>/dev/null || warn "Не удалось включить lingering (`sudo loginctl enable-linger $(whoami)` для автозапуска до входа)"
+  loginctl enable-linger "$(whoami)" 2>/dev/null || warn "Не удалось включить lingering (sudo loginctl enable-linger $(whoami) для автозапуска до входа)"
 fi
 if [[ -f "$HOME/.config/ryo/engine-off" ]]; then
   ok "Локальные движки отключены. Magnitude не запускается."
@@ -333,7 +333,7 @@ else
   MAG_READY=0
   for _ in $(seq 1 60); do
     if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:10100/health', timeout=0.6)" 2>/dev/null \
-       || python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 10100), 0.4); s.close()" 2>/dev/null; then
+       || python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:10100/inference/v1/models', timeout=0.6)" 2>/dev/null; then
       MAG_READY=1
       break
     fi
@@ -383,7 +383,7 @@ else
   fi
 fi
 
-printf "\n${BOLD}${GREEN}Установка ryo v%s завершена!${OFF}\n" "$(python3 -c "import tomllib; print(tomllib.load(open('$SCRIPT_DIR/pyproject.toml','rb'))['project']['version'])" 2>/dev/null || echo '')"
+printf "\n${BOLD}${GREEN}Установка ryo v%s завершена!${OFF}\n" "$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' "$SCRIPT_DIR/pyproject.toml" 2>/dev/null || echo '')"
 printf "Открой новый терминал и попробуй:\n"
 printf "  ${BOLD}ryo doctor${OFF}   — диагностика всего стека (GPU, RAM, диск, sudo, guard, ComfyUI)\n"
 printf "  ${BOLD}ryo status${OFF}   — статус GPU, VRAM и сервисов\n"

@@ -79,6 +79,14 @@ class CoverageTests(unittest.TestCase):
         self.assertIn(("off",), commands)
         self.assertIn(("comfy",), commands)
 
+    def test_optional_extensions_have_named_actions_in_engine_off_mode(self):
+        commands = {item.args: item for item in self.items("off")}
+        for name in ("ryo-table-check", "ryo-config-merge", "ryo-release-notes", "ryo-data", "ryo-time", "ryo-handoff"):
+            for verb in ("install", "remove"):
+                item = commands[("fh", "addons", verb, name)]
+                self.assertTrue(item.confirm)
+                self.assertFalse(item.prompt)
+
     def test_restore_appends_confirmation_flag_only_to_valid_user_id(self):
         action = next(i for i in self.items("off") if i.args == ("backup", "restore"))
         view = Mock()

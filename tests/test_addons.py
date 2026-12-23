@@ -21,12 +21,17 @@ class AddonTests(unittest.TestCase):
 
     def test_default_bundle_and_repeat(self):
         addons.ensure_defaults()
-        self.assertEqual(len(addons.skills()), 12)
+        self.assertEqual(len(addons.skills().keys() - addons.OPTIONAL), 12)
         for name, text in addons.skills().items():
             self.assertTrue(text.startswith(f"---\nname: {name}\ndescription: "))
-            self.assertEqual((self.debug.parents[1] / name / "SKILL.md").read_text(), text)
+            path = self.debug.parents[1] / name / "SKILL.md"
+            if name in addons.OPTIONAL:
+                self.assertFalse(path.exists())
+            else:
+                self.assertEqual(path.read_text(), text)
         self.assertIn("MIT License", self.debug.read_text())
-        self.assertEqual(freehand.read_config()["mcp_servers"], addons.servers())
+        self.assertEqual(freehand.read_config()["mcp_servers"],
+                         {k: v for k, v in addons.servers().items() if k not in addons.OPTIONAL})
         with patch.object(freehand, "write_config") as save:
             addons.sync("install")
             save.assert_not_called()
@@ -80,7 +85,8 @@ class AddonTests(unittest.TestCase):
         addons.sync("remove", "ryo-debug")
         self.assertFalse(self.debug.exists())
         self.assertEqual(len(list(self.debug.parents[1].glob("*/SKILL.md"))), 11)
-        self.assertEqual(freehand.read_config()["mcp_servers"], addons.servers())
+        self.assertEqual(freehand.read_config()["mcp_servers"],
+                         {k: v for k, v in addons.servers().items() if k not in addons.OPTIONAL})
 
     def test_new_bundle_refreshes_owned_skills(self):
         addons.ensure_defaults()
