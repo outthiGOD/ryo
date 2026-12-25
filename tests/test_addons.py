@@ -79,6 +79,30 @@ class AddonsTests(unittest.TestCase):
         self.run_action("uninstall")
         self.assertEqual(self.read(), self.config)
 
+    def test_context_mode_opt_in_and_duplicate_guard(self):
+        self.run_action("install")
+        self.assertNotIn("context-mode", self.read()["mcp_servers"])
+        context = Mock()
+        exe = a.context_executable()
+        exe.parent.mkdir(parents=True)
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o700)
+        context.install_context.return_value = str(exe)
+        with patch.object(a,"context_module",return_value=context):
+            self.run_action("enable","context-mode")
+            self.run_action("enable","context-mode")
+            context.install_context.assert_called_once()
+            self.assertEqual(self.read()["mcp_servers"]["context-mode"]["command"],str(exe))
+            self.run_action("disable","context-mode")
+            self.assertNotIn("context-mode",self.read()["mcp_servers"])
+            context.uninstall_context.assert_called_once()
+        cfg=self.read()
+        cfg["mcp_servers"]["existing"]={"command":"npx","args":["context-mode@2.2.25"]}
+        self.profile.write_text(json.dumps(cfg))
+        with patch.object(a,"context_module",return_value=context):
+            self.run_action("enable","context-mode")
+            context.install_context.assert_called_once()
+
     def test_existing_semantic_aliases_skip(self):
         other = a.home()/"skills/other-name/SKILL.md"
         other.parent.mkdir(parents=True)
@@ -159,15 +183,23 @@ class AddonsTests(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_catalog_unique_and_text_only(self):
         data = a.catalog()
-        self.assertEqual(len(data["skills"]), 10)
+        self.assertEqual(len(data["skills"]), 14)
         self.assertEqual(len(data["commands"]), 1)
-        self.assertEqual({e["name"] for e in data["mcp"]}, {"time", "context7"})
+        self.assertEqual({e["name"] for e in data["mcp"]}, {"time", "context7", "context-mode"})
         for entry in data["skills"]:
             self.assertRegex(entry["commit"], r"^[0-9a-f]{40}$")
             for file in entry["files"]:
                 self.assertRegex(file["sha256"], r"^[0-9a-f]{64}$")
                 self.assertIn(Path(file["target"]).suffix, {".md", ".txt"})
-        self.assertEqual(len({e["capability"] for k in ("skills","commands","mcp") for e in data[k]}), 13)
+        self.assertEqual(len({e["capability"] for k in ("skills","commands","mcp") for e in data[k]}), 18)
+
+    def test_inline_skill_checksum(self):
+        data=a.catalog()
+        entry=next(e for e in data["skills"] if e["name"]=="ryo-academic-editor")
+        file=next(f for f in entry["files"] if f["target"]=="SKILL.md")
+        self.assertEqual(a.fetch(entry["repo"],entry["commit"],file),file["content"].encode())
+        with self.assertRaises(ValueError):
+            a.fetch(entry["repo"],entry["commit"],{**file,"content":"changed"})
 
     def test_fetch_checksum_and_traversal(self):
         fake = Mock()

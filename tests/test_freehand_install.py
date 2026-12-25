@@ -1,5 +1,6 @@
 """Entry-point integration using a synthetic external CLI and offline addon fixture."""
 import os
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -26,7 +27,8 @@ class InstallTests(unittest.TestCase):
         base = Path(self.tmp.name)
         self.root = base / "checkout with spaces"
         self.root.mkdir()
-        for name in ("runtime.py", "install.sh", "uninstall.sh", "freehand-runtime.lock", "install_time.py", "mcp-time.lock"):
+        for name in ("runtime.py", "install.sh", "uninstall.sh", "freehand-runtime.lock", "install_time.py", "mcp-time.lock",
+                     "install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py"):
             shutil.copy2(SOURCE / name, self.root / name)
         (self.root / "addons.py").write_text(ASSET)
         (self.root / "addons.lock.json").write_text("{}")
@@ -64,11 +66,13 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.cmd(self.bindir / "ryo-freehand", "--version").stdout.strip(), "freehand 0.1.6")
         self.assertEqual(self.cmd(self.bindir / "ryo-freehand", "web").stdout.strip(), "web")
         self.cmd(self.bindir / "ryo-freehand-addons", "list")
+        self.assertTrue((self.bindir / "ryo-doc-style").is_symlink())
         self.uninstall()
         self.uninstall()
         self.assertTrue(self.external.is_file())
         self.assertFalse(self.owned.exists())
         self.assertFalse((self.bindir / "ryo-freehand").is_symlink())
+        self.assertFalse((self.bindir / "ryo-doc-style").is_symlink())
         self.assertEqual(self.profile.read_text(), '{"provider":"synthetic"}')
         self.assertEqual((self.home / "test-addon-events").read_text().split(), ["install", "install", "list", "uninstall"])
 
@@ -116,6 +120,47 @@ class InstallTests(unittest.TestCase):
         self.install()
         self.assertTrue((self.bindir / "ryo-freehand").is_symlink())
         retained.unlink()
+        self.uninstall()
+        self.assertFalse(self.owned.exists())
+
+    def test_previous_manifest_uninstalls_with_new_entrypoint(self):
+        self.install()
+        state_file = self.owned / ".ryo-freehand-runtime-v1.json"
+        state = json.loads(state_file.read_text())
+        for new_asset in ("install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py"):
+            (self.owned / new_asset).unlink()
+            state["assets"].pop(new_asset)
+        state_file.write_text(json.dumps(state))
+        doc = self.bindir / "ryo-doc-style"
+        doc.unlink()
+        doc.write_text("external user launcher")
+        # No downgrade/upgrade writes before explicit uninstall.
+        self.install(ok=False)
+        self.uninstall()
+        self.assertEqual(doc.read_text(), "external user launcher")
+        self.assertEqual(self.profile.read_text(), '{"provider":"synthetic"}')
+        self.assertTrue(self.external.is_file())
+        self.assertFalse(self.owned.exists())
+        doc.unlink()
+        self.install()
+        self.uninstall()
+
+    def test_previous_dormant_manifest_can_install_new_assets(self):
+        self.install()
+        state_file = self.owned / ".ryo-freehand-runtime-v1.json"
+        state = json.loads(state_file.read_text())
+        for new_asset in ("install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py"):
+            (self.owned / new_asset).unlink()
+            state["assets"].pop(new_asset)
+        state_file.write_text(json.dumps(state))
+        (self.bindir / "ryo-doc-style").unlink()
+        foreign = self.owned / "preserve"
+        foreign.write_text("user-owned")
+        self.uninstall()
+        self.install()
+        self.assertEqual(foreign.read_text(), "user-owned")
+        self.assertTrue((self.bindir / "ryo-doc-style").is_symlink())
+        foreign.unlink()
         self.uninstall()
         self.assertFalse(self.owned.exists())
 

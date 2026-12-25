@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
@@ -115,16 +116,27 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(repo, commit, file):
+    if "content" in file:
+        data = file["content"].encode("utf-8")
+        if len(data) > LIMIT or digest(data) != file["sha256"]:
+            raise ValueError("Проверка локального Markdown не пройдена")
+        return data
     if not REPO.fullmatch(repo) or not COMMIT.fullmatch(commit):
         raise ValueError("Источник должен быть закреплён на GitHub commit SHA")
     path = relative(file["path"])
     if not HEX.fullmatch(file["sha256"]):
         raise ValueError("Нет SHA256 для файла")
-    url = f"https://raw.githubusercontent.com/{repo}/{commit}/{quote(str(path), safe='/')}"
+    return fetch_remote(repo, commit, str(path), file["sha256"])
+
+
+@lru_cache(maxsize=64)
+def fetch_remote(repo, commit, path, sha256):
+    # Reuse an identical verified source (notably shared license files) only within one install.
+    url = f"https://raw.githubusercontent.com/{repo}/{commit}/{quote(path, safe='/')}"
     request = urllib.request.Request(url, headers={"User-Agent": "ryo-freehand-addons/1", "Accept": "text/plain"})
     with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
         data = response.read(LIMIT + 1)
-    if len(data) > LIMIT or digest(data) != file["sha256"]:
+    if len(data) > LIMIT or digest(data) != sha256:
         raise ValueError(f"Проверка SHA256 не пройдена: {repo}/{path}")
     data.decode("utf-8")  # The catalog contains only reviewed text, never executables.
     return data
@@ -315,6 +327,27 @@ def remove_time_runtime(servers):
     time_module().uninstall_time()
 
 
+def context_module():
+    source = safe(ROOT / "install_context.py")
+    spec = importlib.util.spec_from_file_location("ryo_context_install", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def context_executable():
+    return Path.home().resolve() / ".local/share/ryo-freehand-only/mcp-context-mode/context_bridge.py"
+
+
+def remove_context_runtime(servers):
+    executable = str(context_executable())
+    if any(isinstance(v, dict) and (v.get("command") == executable or executable in (v.get("args") if isinstance(v.get("args"), list) else [])) for v in servers.values()):
+        print("Context Mode: пользовательская ссылка на runtime сохранена")
+        return
+    if context_executable().parent.exists() or context_executable().parent.is_symlink():
+        context_module().uninstall_context()
+
+
 def enable(entry, state):
     path, cfg, servers = config_servers()
     name = entry["name"]
@@ -325,6 +358,8 @@ def enable(entry, state):
     spec = entry["spec"].copy()
     if name == "time":
         spec["command"] = time_module().install_time()
+    elif name == "context-mode":
+        spec["command"] = context_module().install_context()
     if "command" in spec and not shutil.which(spec["command"]):
         raise ValueError(f"Не найдена зависимость {spec['command']}; MCP не подключён")
     servers[name] = spec
@@ -342,6 +377,8 @@ def disable(name, state):
     expected = next((e["spec"].copy() for e in catalog()["mcp"] if e["name"] == name), None)
     if expected is not None and name == "time":
         expected["command"] = str(Path.home().resolve() / ".local/share/ryo-freehand-only/mcp-time/venv/bin/mcp-server-time")
+    elif expected is not None and name == "context-mode":
+        expected["command"] = str(context_executable())
     if name in servers and expected == servers[name] and marker and fingerprint(servers[name]) == marker:
         del servers[name]
         cfg["mcp_servers"] = servers
@@ -355,6 +392,8 @@ def disable(name, state):
     save(state)
     if name == "time":
         remove_time_runtime(servers)
+    elif name == "context-mode":
+        remove_context_runtime(servers)
 
 
 def uninstall(state):
@@ -373,6 +412,7 @@ def uninstall(state):
     # Also clean a marked time runtime left by a failed enable.
     _, _, servers = config_servers()
     remove_time_runtime(servers)
+    remove_context_runtime(servers)
     dirs = set()
     for key, marker in list(state["files"].items()):
         if expected.get(key) != marker:
@@ -422,7 +462,7 @@ def main(argv=None):
                 time = next(e for e in data["mcp"] if e["name"] == "time")
                 if "time" not in state["disabled"]:
                     enable(time, state)
-                print("Time подключается локально, без внешнего порта. Context7 включается отдельно: enable context7.")
+                print("Time подключается локально, без внешнего порта. Context7 и Context Mode включаются отдельно: enable context7 / enable context-mode.")
             elif args.action == "uninstall":
                 uninstall(state)
             elif args.action == "list":

@@ -1,0 +1,16 @@
+{
+  "name": "context-mode",
+  "version": "2.2.25",
+  "source": "https://github.com/mksglu/context-mode/tree/15ae6ff672e394b8cb57f59658c38f2b6f243193",
+  "npm_git_head": "31c3f31904715e4820e76460a7a8beb90e0114e6",
+  "license": "Elastic-2.0",
+  "node_minimum": "24.15.0",
+  "url": "https://registry.npmjs.org/context-mode/-/context-mode-2.2.25.tgz",
+  "sha512": "a8lO+69zUDNNSV9nBNj2MJxJFdOmORTiBVyTzNKt6LHf8C6/Y3ILuSo7eKNHZ4eNTryTCGcSUVR2/jczmpXmjA==",
+  "sha256": "74c2b99652be149b5262860871c2c4dfc498709cbca3e5faa4347883500e4573",
+  "files": {
+    "server.mjs": "881ba519669278740b52671e07be4220c67fc0e9933bedb13d44367723a1104e",
+    "LICENSE": "92f11a867c41c9e575ccb978ff205ae2011c244a14aa3c576e914e537105caa0",
+    "package.json": "6efa9e348f7c9e4e41581ec4f51f0e115f61a08c4e273be31f9f768a4f06397b"
+  }
+}

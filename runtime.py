@@ -16,7 +16,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 VERSION = "0.1.6"
-ASSETS = ("addons.py", "addons.lock.json", "install_time.py", "mcp-time.lock")
+PRIOR_ASSETS = ("addons.py", "addons.lock.json", "install_time.py", "mcp-time.lock")
+ASSETS = (*PRIOR_ASSETS, "install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py")
 MARK = ".ryo-freehand-runtime-v1.json"
 
 
@@ -76,7 +77,7 @@ def state_at(base):
         isinstance(state["external"], str) and Path(state["external"]).is_absolute()
     ):
         stop("Invalid recorded FreeHand executable")
-    if set(state.get("assets", {})) != set(ASSETS):
+    if not isinstance(state.get("assets"), dict) or set(state["assets"]) not in (set(ASSETS), set(PRIOR_ASSETS)):
         stop("Invalid asset manifest")
     return state
 
@@ -116,7 +117,10 @@ def runtime_python():
 
 def alias_targets(base, bindir, state):
     exe = Path(state["external"]) if state["external"] else base / "venv/bin/freehand"
-    return {bindir / "ryo-freehand": exe, bindir / "ryo-freehand-addons": base / "addons.py"}
+    aliases = {bindir / "ryo-freehand": exe, bindir / "ryo-freehand-addons": base / "addons.py"}
+    if "document_style.py" in state["assets"]:
+        aliases[bindir / "ryo-doc-style"] = base / "document_style.py"
+    return aliases
 
 
 def check_aliases(aliases, existing):
@@ -126,7 +130,7 @@ def check_aliases(aliases, existing):
 
 
 def check_assets(base, state):
-    for name in ASSETS:
+    for name in state["assets"]:
         path = base / name
         if os.path.lexists(path) and (not plain(path) or digest(path) != state["assets"][name]):
             stop(f"Modified or unmanaged asset, leaving it untouched: {path}")
@@ -154,11 +158,21 @@ def install(base, bindir):
         "assets": desired, "ready": False, "addon_context": addon_context(),
     }
     check_context(state)
-    aliases = alias_targets(base, bindir, state)
-    check_aliases(aliases, existing)
     check_assets(base, state)
     if state["assets"] != desired:
-        stop("A different addon catalog is installed. Uninstall that version first; profiles are retained.")
+        # A previous uninstall may have deliberately retained user files and its
+        # marker. Only accept that dormant marker when all owned files and aliases
+        # and the old managed venv are gone. Never overwrite an installed version.
+        dormant = (not state["ready"]
+                   and not any(os.path.lexists(base / name) for name in ASSETS)
+                   and not os.path.lexists(base / "venv")
+                   and not any(os.path.lexists(alias) for alias in alias_targets(base, bindir, state)))
+        if not dormant:
+            stop("A different addon catalog is installed. Run ./uninstall.sh first; profiles are retained.")
+        state["assets"] = desired
+        save_state(base, state)
+    aliases = alias_targets(base, bindir, state)
+    check_aliases(aliases, existing)
     if state["external"] and existing:
         verified_version(state["external"])
     py = runtime_python() if not state["external"] and not state["ready"] else None
@@ -180,7 +194,7 @@ def install(base, bindir):
         if not dst.exists():
             with tempfile.NamedTemporaryFile(dir=base, delete=False) as out:
                 out.write((ROOT / name).read_bytes())
-            os.chmod(out.name, 0o700 if name == "addons.py" else 0o600)
+            os.chmod(out.name, 0o700 if name in {"addons.py", "document_style.py"} else 0o600)
             os.replace(out.name, dst)
     subprocess.run([sys.executable, "-I", str(base / "addons.py"), "install"], check=True)
     for alias, target in aliases.items():
@@ -210,7 +224,7 @@ def uninstall(base, bindir):
         stop("Missing installed addon manager/catalog. Restore these before uninstalling.")
     for alias in aliases:
         alias.unlink(missing_ok=True)
-    for name in ASSETS:
+    for name in state["assets"]:
         (base / name).unlink(missing_ok=True)
     if not state["external"] and env.is_dir():
         shutil.rmtree(env)
