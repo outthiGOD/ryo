@@ -17,7 +17,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 VERSION = "0.1.6"
 PRIOR_ASSETS = ("addons.py", "addons.lock.json", "install_time.py", "mcp-time.lock")
-ASSETS = (*PRIOR_ASSETS, "install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py")
+EXPANDED_ASSETS = (*PRIOR_ASSETS, "install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py")
+ASSETS = (*EXPANDED_ASSETS, "install_markitdown.py", "markitdown-runtime.lock", "markitdown_bridge.py")
 MARK = ".ryo-freehand-runtime-v1.json"
 
 
@@ -77,7 +78,7 @@ def state_at(base):
         isinstance(state["external"], str) and Path(state["external"]).is_absolute()
     ):
         stop("Invalid recorded FreeHand executable")
-    if not isinstance(state.get("assets"), dict) or set(state["assets"]) not in (set(ASSETS), set(PRIOR_ASSETS)):
+    if not isinstance(state.get("assets"), dict) or set(state["assets"]) not in (set(ASSETS), set(EXPANDED_ASSETS), set(PRIOR_ASSETS)):
         stop("Invalid asset manifest")
     return state
 

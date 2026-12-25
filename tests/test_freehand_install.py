@@ -28,7 +28,8 @@ class InstallTests(unittest.TestCase):
         self.root = base / "checkout with spaces"
         self.root.mkdir()
         for name in ("runtime.py", "install.sh", "uninstall.sh", "freehand-runtime.lock", "install_time.py", "mcp-time.lock",
-                     "install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py"):
+                     "install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py",
+                     "install_markitdown.py", "markitdown-runtime.lock", "markitdown_bridge.py"):
             shutil.copy2(SOURCE / name, self.root / name)
         (self.root / "addons.py").write_text(ASSET)
         (self.root / "addons.lock.json").write_text("{}")
@@ -127,7 +128,8 @@ class InstallTests(unittest.TestCase):
         self.install()
         state_file = self.owned / ".ryo-freehand-runtime-v1.json"
         state = json.loads(state_file.read_text())
-        for new_asset in ("install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py"):
+        for new_asset in ("install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py",
+                     "install_markitdown.py", "markitdown-runtime.lock", "markitdown_bridge.py"):
             (self.owned / new_asset).unlink()
             state["assets"].pop(new_asset)
         state_file.write_text(json.dumps(state))
@@ -149,7 +151,8 @@ class InstallTests(unittest.TestCase):
         self.install()
         state_file = self.owned / ".ryo-freehand-runtime-v1.json"
         state = json.loads(state_file.read_text())
-        for new_asset in ("install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py"):
+        for new_asset in ("install_context.py", "context-mode.lock.json", "context_bridge.py", "document_style.py",
+                     "install_markitdown.py", "markitdown-runtime.lock", "markitdown_bridge.py"):
             (self.owned / new_asset).unlink()
             state["assets"].pop(new_asset)
         state_file.write_text(json.dumps(state))
@@ -163,6 +166,24 @@ class InstallTests(unittest.TestCase):
         foreign.unlink()
         self.uninstall()
         self.assertFalse(self.owned.exists())
+
+    def test_expanded_manifest_uninstalls_with_latest_entrypoint(self):
+        self.install()
+        state_file = self.owned / ".ryo-freehand-runtime-v1.json"
+        state = json.loads(state_file.read_text())
+        for new_asset in ("install_markitdown.py", "markitdown-runtime.lock", "markitdown_bridge.py"):
+            (self.owned / new_asset).unlink()
+            state["assets"].pop(new_asset)
+        state_file.write_text(json.dumps(state))
+        self.assertTrue((self.bindir / "ryo-doc-style").is_symlink())
+        self.install(ok=False)
+        self.uninstall()
+        self.assertFalse((self.bindir / "ryo-doc-style").is_symlink())
+        self.assertTrue(self.external.is_file())
+        self.assertEqual(self.profile.read_text(), '{"provider":"synthetic"}')
+        self.assertFalse(self.owned.exists())
+        self.install()
+        self.uninstall()
 
     def test_incompatible_external_refused_without_download(self):
         self.external.write_text("#!/bin/sh\necho 'freehand 0.1.0'\n")

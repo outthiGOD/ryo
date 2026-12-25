@@ -103,6 +103,52 @@ class AddonsTests(unittest.TestCase):
             self.run_action("enable","context-mode")
             context.install_context.assert_called_once()
 
+    def test_markitdown_opt_in_and_duplicate_guard(self):
+        self.run_action("install")
+        self.assertNotIn("markitdown", self.read()["mcp_servers"])
+        component=Mock()
+        exe=a.markitdown_executable()
+        exe.parent.mkdir(parents=True)
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o700)
+        component.install_markitdown.return_value=str(exe)
+        with patch.object(a,"markitdown_module",return_value=component):
+            self.run_action("enable","markitdown")
+            self.run_action("enable","markitdown")
+            component.install_markitdown.assert_called_once()
+            self.assertEqual(self.read()["mcp_servers"]["markitdown"]["command"],str(exe))
+            self.run_action("disable","markitdown")
+            self.assertNotIn("markitdown",self.read()["mcp_servers"])
+            component.uninstall_markitdown.assert_called_once()
+        cfg=self.read()
+        cfg["mcp_servers"]["existing-converter"]={"command":"uvx","args":["markitdown-mcp"]}
+        self.profile.write_text(json.dumps(cfg))
+        with patch.object(a,"markitdown_module",return_value=component):
+            self.run_action("enable","markitdown")
+            component.install_markitdown.assert_called_once()
+
+    def test_user_reference_to_managed_runtime_is_preserved(self):
+        self.run_action("install")
+        component=Mock()
+        exe=a.markitdown_executable()
+        exe.parent.mkdir(parents=True)
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o700)
+        component.install_markitdown.return_value=str(exe)
+        with patch.object(a,"markitdown_module",return_value=component):
+            self.run_action("enable","markitdown")
+            cfg=self.read()
+            python=exe.parent/"venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to("/usr/bin/python3")
+            cfg["mcp_servers"]["custom"]={"command":str(python),"args":["my_tool.py"]}
+            self.profile.write_text(json.dumps(cfg))
+            self.run_action("disable","markitdown")
+            self.run_action("uninstall")
+            self.assertIn("custom",self.read()["mcp_servers"])
+            component.uninstall_markitdown.assert_not_called()
+        self.assertTrue(a.runtime_referenced({"a":{"command":"python","args":[f"--file={exe.parent/'settings.json'}"]}},exe.parent))
+
     def test_existing_semantic_aliases_skip(self):
         other = a.home()/"skills/other-name/SKILL.md"
         other.parent.mkdir(parents=True)
@@ -183,15 +229,15 @@ class AddonsTests(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_catalog_unique_and_text_only(self):
         data = a.catalog()
-        self.assertEqual(len(data["skills"]), 14)
+        self.assertEqual(len(data["skills"]), 24)
         self.assertEqual(len(data["commands"]), 1)
-        self.assertEqual({e["name"] for e in data["mcp"]}, {"time", "context7", "context-mode"})
+        self.assertEqual({e["name"] for e in data["mcp"]}, {"time", "context7", "context-mode", "markitdown"})
         for entry in data["skills"]:
             self.assertRegex(entry["commit"], r"^[0-9a-f]{40}$")
             for file in entry["files"]:
                 self.assertRegex(file["sha256"], r"^[0-9a-f]{64}$")
                 self.assertIn(Path(file["target"]).suffix, {".md", ".txt"})
-        self.assertEqual(len({e["capability"] for k in ("skills","commands","mcp") for e in data[k]}), 18)
+        self.assertEqual(len({e["capability"] for k in ("skills","commands","mcp") for e in data[k]}), 29)
 
     def test_inline_skill_checksum(self):
         data=a.catalog()

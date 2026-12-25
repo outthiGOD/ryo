@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 from functools import lru_cache
 import hashlib
@@ -255,7 +256,12 @@ def install_skill(entry, state):
         print(f"{name}: {'уже установлен' if all_owned else 'пользовательская версия сохранена'}")
         return
     # Download the entire text-only skill to memory before touching FreeHand.
-    data = {str(relative(file["target"])): fetch(entry["repo"], entry["commit"], file) for file in entry["files"]}
+    # A larger catalog can take minutes on high-latency links. Fetch a few
+    # independent text assets concurrently, still verify every hash before publishing.
+    def read(file):
+        return str(relative(file["target"])), fetch(entry["repo"], entry["commit"], file)
+    with ThreadPoolExecutor(max_workers=min(4, len(entry["files"]))) as pool:
+        data = dict(pool.map(read, entry["files"]))
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix=".ryo-addon-", dir=target.parent) as temp:
         stage = Path(temp) / name
@@ -319,9 +325,37 @@ def time_module():
     return module
 
 
+def runtime_referenced(servers, directory):
+    """Preserve a managed runtime when another config explicitly references any owned path."""
+    root = Path(directory).resolve()
+    for spec in servers.values():
+        if not isinstance(spec, dict):
+            continue
+        values = [spec.get("command"), *(spec.get("args") if isinstance(spec.get("args"), list) else [])]
+        for value in values:
+            if not isinstance(value, str):
+                continue
+            # Absolute pathname arguments or conventional --flag=/absolute/path.
+            if value.startswith("--") and "=" in value:
+                value = value.split("=", 1)[1]
+            path = Path(value)
+            if not path.is_absolute():
+                continue
+            if Path(os.path.abspath(path)).is_relative_to(root):
+                return True
+            try:
+                if path.resolve().is_relative_to(root):
+                    return True
+            except (OSError, RuntimeError):
+                # Refuse deletion on an unresolved absolute path within the runtime.
+                if path.is_relative_to(root):
+                    return True
+    return False
+
+
 def remove_time_runtime(servers):
-    executable = str(Path.home().resolve() / ".local/share/ryo-freehand-only/mcp-time/venv/bin/mcp-server-time")
-    if any(isinstance(v, dict) and (v.get("command") == executable or executable in (v.get("args") if isinstance(v.get("args"), list) else [])) for v in servers.values()):
+    directory = Path.home().resolve() / ".local/share/ryo-freehand-only/mcp-time"
+    if runtime_referenced(servers, directory):
         print("Time MCP: изменённая или пользовательская ссылка на runtime сохранена")
         return
     time_module().uninstall_time()
@@ -340,12 +374,33 @@ def context_executable():
 
 
 def remove_context_runtime(servers):
-    executable = str(context_executable())
-    if any(isinstance(v, dict) and (v.get("command") == executable or executable in (v.get("args") if isinstance(v.get("args"), list) else [])) for v in servers.values()):
+    directory = context_executable().parent
+    if runtime_referenced(servers, directory):
         print("Context Mode: пользовательская ссылка на runtime сохранена")
         return
     if context_executable().parent.exists() or context_executable().parent.is_symlink():
         context_module().uninstall_context()
+
+
+def markitdown_module():
+    source = safe(ROOT / "install_markitdown.py")
+    spec = importlib.util.spec_from_file_location("ryo_markitdown_install", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def markitdown_executable():
+    return Path.home().resolve() / ".local/share/ryo-freehand-only/mcp-markitdown/markitdown_bridge.py"
+
+
+def remove_markitdown_runtime(servers):
+    directory = markitdown_executable().parent
+    if runtime_referenced(servers, directory):
+        print("MarkItDown: пользовательская ссылка на runtime сохранена")
+        return
+    if markitdown_executable().parent.exists() or markitdown_executable().parent.is_symlink():
+        markitdown_module().uninstall_markitdown()
 
 
 def enable(entry, state):
@@ -360,6 +415,8 @@ def enable(entry, state):
         spec["command"] = time_module().install_time()
     elif name == "context-mode":
         spec["command"] = context_module().install_context()
+    elif name == "markitdown":
+        spec["command"] = markitdown_module().install_markitdown()
     if "command" in spec and not shutil.which(spec["command"]):
         raise ValueError(f"Не найдена зависимость {spec['command']}; MCP не подключён")
     servers[name] = spec
@@ -379,6 +436,8 @@ def disable(name, state):
         expected["command"] = str(Path.home().resolve() / ".local/share/ryo-freehand-only/mcp-time/venv/bin/mcp-server-time")
     elif expected is not None and name == "context-mode":
         expected["command"] = str(context_executable())
+    elif expected is not None and name == "markitdown":
+        expected["command"] = str(markitdown_executable())
     if name in servers and expected == servers[name] and marker and fingerprint(servers[name]) == marker:
         del servers[name]
         cfg["mcp_servers"] = servers
@@ -394,6 +453,8 @@ def disable(name, state):
         remove_time_runtime(servers)
     elif name == "context-mode":
         remove_context_runtime(servers)
+    elif name == "markitdown":
+        remove_markitdown_runtime(servers)
 
 
 def uninstall(state):
@@ -413,6 +474,7 @@ def uninstall(state):
     _, _, servers = config_servers()
     remove_time_runtime(servers)
     remove_context_runtime(servers)
+    remove_markitdown_runtime(servers)
     dirs = set()
     for key, marker in list(state["files"].items()):
         if expected.get(key) != marker:
@@ -462,7 +524,7 @@ def main(argv=None):
                 time = next(e for e in data["mcp"] if e["name"] == "time")
                 if "time" not in state["disabled"]:
                     enable(time, state)
-                print("Time подключается локально, без внешнего порта. Context7 и Context Mode включаются отдельно: enable context7 / enable context-mode.")
+                print("Time подключается локально, без внешнего порта. Context7, Context Mode и MarkItDown включаются отдельно через enable <имя>.")
             elif args.action == "uninstall":
                 uninstall(state)
             elif args.action == "list":
