@@ -1,194 +1,186 @@
-"""No API credentials, network or live GPU required."""
-import contextlib
+"""Offline tests: reviewed manifest, duplicate guard, ownership, explicit remote MCP."""
 import io
 import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
-from ryo import addons, cli, config, freehand, mcp
+import addons as a
 
 
-class AddonTests(unittest.TestCase):
+class AddonsTests(unittest.TestCase):
     def setUp(self):
-        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
-        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
-        self.debug = config.freehand_dir() / "skills/ryo-debug/SKILL.md"
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        env = patch.dict(os.environ, {"HOME": str(self.home), "FREEHAND_HOME": str(self.home / ".freehand"), "XDG_STATE_HOME": str(self.home / "state")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.runtime = self.home / ".local/share/ryo-freehand-only"
+        self.runtime.mkdir(parents=True)
+        (self.runtime / ".ryo-freehand-runtime-v1.json").write_text(json.dumps({"owner": "ryo-freehand-only-v1", "addon_context": [str(a.home()), str(self.home / "state")]}))
+        self.profile = a.home() / "config.json"
+        self.profile.parent.mkdir()
+        self.config = {"provider": "external", "auth": "user", "notes": {"keep": True}, "mcp_servers": {}}
+        self.profile.write_text(json.dumps(self.config))
+        self.payload = b"---\nname: unique-skill\ndescription: Tests this feature\n---\nText only.\n"
+        self.command = "A native command $ARGUMENTS\n"
+        self.manifest = {"schema": 1,
+            "skills": [{"name": "unique-skill", "repo": "owner/repo", "commit": "a"*40, "capability": "tests", "files": [{"target": "SKILL.md", "path": "skill/SKILL.md", "sha256": a.digest(self.payload)}]}],
+            "commands": [{"name": "handoff", "capability": "handoff", "content": self.command, "sha256": a.digest(self.command.encode())}],
+            "mcp": a.catalog()["mcp"]}
+        p = patch.object(a, "catalog", return_value=self.manifest)
+        p.start(); self.addCleanup(p.stop)
+        p = patch.object(a, "fetch", return_value=self.payload)
+        self.fetch = p.start(); self.addCleanup(p.stop)
+        self.exe = self.runtime / "mcp-time/venv/bin/mcp-server-time"
+        self.exe.parent.mkdir(parents=True)
+        self.exe.write_text("#!/bin/sh\n")
+        self.exe.chmod(0o700)
+        self.time = Mock()
+        self.time.install_time.return_value = str(self.exe)
+        p = patch.object(a, "time_module", return_value=self.time)
+        p.start(); self.addCleanup(p.stop)
 
-    def test_default_bundle_and_repeat(self):
-        addons.ensure_defaults()
-        self.assertEqual(len(addons.skills().keys() - addons.OPTIONAL), 12)
-        for name, text in addons.skills().items():
-            self.assertTrue(text.startswith(f"---\nname: {name}\ndescription: "))
-            path = self.debug.parents[1] / name / "SKILL.md"
-            if name in addons.OPTIONAL:
-                self.assertFalse(path.exists())
-            else:
-                self.assertEqual(path.read_text(), text)
-        self.assertIn("MIT License", self.debug.read_text())
-        self.assertEqual(freehand.read_config()["mcp_servers"],
-                         {k: v for k, v in addons.servers().items() if k not in addons.OPTIONAL})
-        with patch.object(freehand, "write_config") as save:
-            addons.sync("install")
-            save.assert_not_called()
-        self.assertEqual(cli.main(["fh", "addons"]), 0)
-        self.assertIn("context7: установлено", self.output.getvalue())
+    def run_action(self, *args, status=0):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(a.main(args), status)
 
-    def test_foreign_entries_and_edited_files_survive(self):
-        expected = {"active_connection": "chatgpt", "hooks": {"other": ["x"]},
-                    "mcp_servers": {"context7": {"url": "https://example.org"}, "mine": {"command": "custom"}}}
-        freehand.write_config(expected)
-        self.debug.parent.mkdir(parents=True)
-        self.debug.write_text("custom")
-        addons.sync("install")
-        other = self.debug.parents[1] / "ryo-gpu/SKILL.md"
-        other.write_text("edited")
-        addons.sync("remove")
-        self.assertEqual(freehand.read_config(), expected)
-        self.assertEqual(self.debug.read_text(), "custom")
-        self.assertEqual(other.read_text(), "edited")
+    def read(self):
+        return json.loads(self.profile.read_text())
 
-    def test_offline_preference_survives_upgrade(self):
-        addons.ensure_defaults()
-        self.assertEqual(cli.main(["fh", "addons", "remove", "context7"]), 0)
-        self.debug.unlink()
-        with patch.object(addons, "__version__", "future"):
-            addons.ensure_defaults()
-        self.assertNotIn("context7", freehand.read_config()["mcp_servers"])
-        self.assertFalse(self.debug.exists())
-        addons.sync("install", "ryo-debug")
-        self.assertTrue(self.debug.is_file())
-        self.assertNotIn("context7", freehand.read_config()["mcp_servers"])
+    def test_auto_install_and_repeat_preserves_config(self):
+        self.run_action("install")
+        self.assertEqual((a.home()/"skills/unique-skill/SKILL.md").read_bytes(), self.payload)
+        self.assertEqual((a.home()/"commands/handoff.md").read_text(), self.command)
+        self.assertEqual(self.read()["mcp_servers"], {"time": {"command": str(self.exe), "args": []}})
+        for key in ("provider", "auth", "notes"):
+            self.assertEqual(self.read()[key], self.config[key])
+        self.run_action("install")
+        self.assertEqual(self.fetch.call_count, 1)
+        self.time.install_time.assert_called_once()
+        self.run_action("uninstall")
+        self.assertEqual(self.read(), self.config)
+        self.assertFalse((a.home()/"skills/unique-skill").exists())
+        self.assertFalse((a.home()/"commands/handoff.md").exists())
 
-    def test_bad_config_preserved(self):
-        config.freehand_dir().mkdir()
-        for raw in ("oops", '{"mcp_servers": []}'):
-            config.freehand_config_file().write_text(raw)
-            self.assertEqual(cli.main(["freehand", "addons", "install"]), 1)
-            self.assertEqual(config.freehand_config_file().read_text(), raw)
-            self.assertFalse(self.debug.exists())
+    def test_disable_persists_and_remote_opt_in(self):
+        self.run_action("install")
+        self.run_action("disable", "time")
+        self.run_action("install")
+        self.assertEqual(self.read()["mcp_servers"], {})
+        self.run_action("enable", "context7")
+        self.assertIn("context7", self.read()["mcp_servers"])
+        self.run_action("enable", "time")
+        self.assertIn("time", self.read()["mcp_servers"])
+        self.run_action("uninstall")
+        self.assertEqual(self.read(), self.config)
 
-    def test_symlink_skipped(self):
-        self.debug.parent.mkdir(parents=True)
-        self.debug.symlink_to(self.home / "other")
-        addons.sync("install")
-        self.assertTrue(self.debug.is_symlink())
-        self.assertFalse((self.home / "other").exists())
+    def test_existing_semantic_aliases_skip(self):
+        other = a.home()/"skills/other-name/SKILL.md"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(self.payload)
+        self.config["mcp_servers"] = {"ryo-time": {"command": "python", "args": ["-m", "ryo.mcp", "ryo-time"]}, "docs": {"command": "npx", "args": ["-y", "@upstash/context7-mcp@2.0.0"]}}
+        self.profile.write_text(json.dumps(self.config))
+        self.run_action("install")
+        self.run_action("enable", "context7")
+        self.assertEqual(self.read(), self.config)
+        self.assertFalse((a.home()/"skills/unique-skill").exists())
+        self.time.install_time.assert_not_called()
+        self.run_action("uninstall")
+        self.assertTrue(other.is_file())
+        self.assertEqual(self.read(), self.config)
 
-    def test_named_removal_is_scoped(self):
-        addons.ensure_defaults()
-        self.assertEqual(cli.main(["fh", "addons", "remove", "../other"]), 1)
-        addons.sync("remove", "ryo-debug")
-        self.assertFalse(self.debug.exists())
-        self.assertEqual(len(list(self.debug.parents[1].glob("*/SKILL.md"))), 11)
-        self.assertEqual(freehand.read_config()["mcp_servers"],
-                         {k: v for k, v in addons.servers().items() if k not in addons.OPTIONAL})
+    def test_modified_files_and_server_are_not_removed(self):
+        self.run_action("install")
+        skill = a.home()/"skills/unique-skill/SKILL.md"
+        skill.write_text("personal")
+        cfg = self.read()
+        cfg["mcp_servers"]["time"] = {"command": "other-time"}
+        self.profile.write_text(json.dumps(cfg))
+        self.run_action("uninstall")
+        self.assertEqual(skill.read_text(), "personal")
+        self.assertEqual(self.read(), cfg)
 
-    def test_new_bundle_refreshes_owned_skills(self):
-        addons.ensure_defaults()
-        updated = {**addons.skills(), "ryo-debug": "updated"}
-        with patch.object(addons, "skills", return_value=updated), patch.object(addons, "__version__", "new"):
-            addons.ensure_defaults()
-        self.assertEqual(self.debug.read_text(), "updated")
+    def test_fetch_failure_keeps_profile_and_unpublished_skill(self):
+        self.fetch.side_effect = ValueError("bad checksum")
+        self.run_action("install", status=1)
+        self.assertFalse((a.home()/"skills/unique-skill").exists())
+        self.assertEqual(self.read(), self.config)
+        self.time.install_time.assert_not_called()
 
+    def test_symlink_and_invalid_config_refusal(self):
+        elsewhere = self.home/"other"
+        elsewhere.mkdir()
+        (a.home()/"skills").symlink_to(elsewhere, target_is_directory=True)
+        self.run_action("install", status=1)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        (a.home()/"skills").unlink()
+        self.profile.write_text('{"mcp_servers": []}')
+        self.run_action("enable", "context7", status=1)
+        self.assertEqual(self.profile.read_text(), '{"mcp_servers": []}')
 
-class McpTests(unittest.TestCase):
-    def test_protocol(self):
-        self.assertIsNone(mcp.reply("ryo-system", {"method": "notifications/initialized"}))
-        init = mcp.reply("ryo-system", {"id": 0, "method": "initialize"})
-        self.assertEqual(init["result"]["protocolVersion"], "2025-06-18")
-        listing = mcp.reply("ryo-git", {"id": 1, "method": "tools/list"})
-        self.assertEqual({t["name"] for t in listing["result"]["tools"]}, {"history", "status", "changes"})
+    def test_cross_profile_and_state_refused(self):
+        self.run_action("install")
+        with patch.dict(os.environ, {"FREEHAND_HOME": str(self.home / "other") } ):
+            self.run_action("disable", "time", status=1)
+            self.assertFalse((self.home / "other").exists())
+        with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.home / "other-state") } ):
+            self.run_action("uninstall", status=1)
+        self.assertIn("time", self.read()["mcp_servers"])
 
-    def test_no_custom_arguments_or_cross_server_calls(self):
-        for params in [{"name": "status", "arguments": {"path": "/tmp"}}, {"name": "resources"}, None, {}]:
-            reply = mcp.reply("ryo-git", {"id": 2, "method": "tools/call", "params": params})
-            self.assertEqual(reply["error"]["code"], -32602)
+    def test_forged_mcp_ownership_preserved(self):
+        self.run_action("install")
+        cfg = self.read()
+        cfg["mcp_servers"]["personal"] = {"url": "https://example.org/mcp"}
+        cfg["mcp_servers"]["context7"] = {"url": "https://example.org/private"}
+        self.profile.write_text(json.dumps(cfg))
+        state = a.load_state()
+        for name in ("personal", "context7"):
+            state["mcp"][name] = a.fingerprint(cfg["mcp_servers"][name])
+        a.save(state)
+        self.run_action("uninstall")
+        self.assertEqual(self.read()["mcp_servers"], {k: cfg["mcp_servers"][k] for k in ("personal", "context7")})
 
-    def test_resources_omit_freehand_token(self):
-        with patch.object(mcp.magnitude, "query_nvidia", return_value=None):
-            data = mcp.reply("ryo-system", {"id": 3, "method": "tools/call", "params": {"name": "resources"}})
-        self.assertEqual(set(json.loads(data["result"]["content"][0]["text"])),
-                         {"gpu", "disk_free_gb", "ram_total_gb", "ram_avail_gb"})
-
-
-class ExtensionTests(unittest.TestCase):
-    def test_assets_and_edits(self):
-        home = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, HOME=home))
-        addons.sync("install", "unslop")
-        base = config.freehand_dir() / "skills/unslop"
-        doc = base / "references/signs.md"
-        self.assertTrue(doc.is_file())
-        self.assertTrue((base / "scripts/story.mjs").is_file())
-        self.assertEqual(len(list(base.glob("references/refs/*.webp"))), 5)
-        doc.write_text("custom")
-        addons.sync("remove", "unslop")
-        self.assertEqual(doc.read_text(), "custom")
-        self.assertFalse((base / "scripts/story.mjs").exists())
-
-    def test_catalog(self):
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(cli.main(["apis", "weather", "--https", "--no-auth"]), 0)
-        self.assertIn("Open-Meteo", out.getvalue())
-        self.assertNotIn("Auth=apiKey", out.getvalue())
-
-    def test_context_mode_limits(self):
-        import hashlib
-        from ryo.context_mode import PACKAGE, SHA256, allowed
-        self.assertEqual(hashlib.sha256(PACKAGE.read_bytes()).hexdigest(), SHA256)
-        def call(name, **args):
-            return allowed({"method": "tools/call", "params": {"name": name, "arguments": args}})
-        self.assertTrue(call("ctx_index", content="example"))
-        self.assertTrue(call("ctx_search", queries=["example"]))
-        self.assertFalse(call("ctx_index", path="/etc/passwd"))
-        self.assertFalse(call("ctx_index", url="https://example.com"))
-        self.assertFalse(call("ctx_execute", code="pwd"))
+    def test_uninstall_refuses_non_catalog_owned_paths(self):
+        self.run_action("install")
+        extra = a.home()/"commands/personal.md"
+        extra.write_text("private")
+        state = a.load_state()
+        state["files"]["commands/personal.md"] = a.digest(extra.read_bytes())
+        a.save(state)
+        self.run_action("uninstall")
+        self.assertEqual(extra.read_text(), "private")
 
 
-class LiveCheckTests(unittest.TestCase):
-    def setUp(self):
-        self.home = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, HOME=self.home))
-        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
-        self.enterContext(patch.object(config, "find_bin", return_value="/bin/freehand"))
-        addons.sync("install")
-        self.calls = []
+class ManifestTests(unittest.TestCase):
+    def test_catalog_unique_and_text_only(self):
+        data = a.catalog()
+        self.assertEqual(len(data["skills"]), 10)
+        self.assertEqual(len(data["commands"]), 1)
+        self.assertEqual({e["name"] for e in data["mcp"]}, {"time", "context7"})
+        for entry in data["skills"]:
+            self.assertRegex(entry["commit"], r"^[0-9a-f]{40}$")
+            for file in entry["files"]:
+                self.assertRegex(file["sha256"], r"^[0-9a-f]{64}$")
+                self.assertIn(Path(file["target"]).suffix, {".md", ".txt"})
+        self.assertEqual(len({e["capability"] for k in ("skills","commands","mcp") for e in data[k]}), 13)
 
-    def probe(self, argv, **kwargs):
-        from subprocess import CompletedProcess
-        self.calls.append(argv[1:])
-        if argv[1] == "skills":
-            text = "".join(f"{name}  Description\n    {config.freehand_dir()}/skills/{name}/SKILL.md\n"
-                           for name in addons.skills())
-        else:
-            text = "\n".join(t + "  Description" for t in addons.EXPECTED_TOOLS[argv[-1]])
-        return CompletedProcess(argv, 0, text, "")
+    def test_fetch_checksum_and_traversal(self):
+        fake = Mock()
+        fake.__enter__ = Mock(return_value=fake)
+        fake.__exit__ = Mock(return_value=False)
+        fake.read.return_value = b"bad"
+        with patch.object(a.urllib.request, "build_opener") as opener:
+            opener.return_value.open.return_value = fake
+            with self.assertRaises(ValueError):
+                a.fetch("org/repo", "a"*40, {"path": "SKILL.md", "sha256": "0"*64})
+            with self.assertRaises(ValueError):
+                a.fetch("org/repo", "a"*40, {"path": "../secret", "sha256": "0"*64})
 
-    def test_check_contacts_only_managed_servers_and_respects_offline(self):
-        addons.sync("remove", "ryo-git")
-        data = freehand.read_config()
-        data["mcp_servers"]["context-mode"] = {"command": "custom"}
-        freehand.write_config(data)
-        with patch.object(config, "run_cmd", side_effect=self.probe):
-            self.assertEqual(cli.main(["fh", "addons", "check"]), 0)
-            self.assertEqual(self.calls, [["skills"], ["mcp", "tools", "ryo-system"]])
-            self.assertEqual(cli.main(["fh", "addons", "check", "--online"]), 0)
-            self.assertIn(["mcp", "tools", "context7"], self.calls)
-            self.assertNotIn(["mcp", "tools", "context-mode"], self.calls)
 
-    def test_check_reports_missing_skill_and_tools(self):
-        def incomplete(argv, **kwargs):
-            result = self.probe(argv)
-            result.stdout = result.stdout.replace("ryo-debug", "renamed").replace("ctx_search", "other")
-            return result
-        with patch.object(config, "run_cmd", side_effect=incomplete):
-            self.assertEqual(cli.main(["fh", "addons", "check"]), 1)
-        self.assertIn("ctx_search", self.output.getvalue())
-        self.assertIn("ryo-debug", self.output.getvalue())
-        self.assertIn(["mcp", "tools", "context-mode"], self.calls)
+if __name__ == "__main__":
+    unittest.main()

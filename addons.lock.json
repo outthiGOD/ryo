@@ -1,0 +1,280 @@
+{
+  "schema": 1,
+  "skills": [
+    {
+      "name": "bats-testing-patterns",
+      "capability": "Тестирование исполняемых Bash-скриптов Bats",
+      "repo": "wshobson/agents",
+      "commit": "686b028124a874656895023872be5d02966b29bd",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "plugins/shell-scripting/skills/bats-testing-patterns/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "d7992dbf589789f1ae446161d86c1cab026b9dfc4acfed5491d552be97338e62"
+        },
+        {
+          "path": "plugins/shell-scripting/skills/bats-testing-patterns/references/details.md",
+          "target": "references/details.md",
+          "sha256": "b3a82965886d700debae915949a6eccd7768568d97c0d996d7354abb43fee4b5"
+        },
+        {
+          "path": "LICENSE",
+          "target": "LICENSE.txt",
+          "sha256": "f89abb55d9f073f38f1703e4518f0613c788c6174be7f13b8dfe48a1c076c746"
+        }
+      ]
+    },
+    {
+      "name": "shellcheck-configuration",
+      "capability": "Статическая диагностика shell-скриптов ShellCheck",
+      "repo": "wshobson/agents",
+      "commit": "686b028124a874656895023872be5d02966b29bd",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "plugins/shell-scripting/skills/shellcheck-configuration/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "0442d7cb63b35ac5eccb60450822b66bf036381d476f5aed7a148aa635c5c598"
+        },
+        {
+          "path": "plugins/shell-scripting/skills/shellcheck-configuration/references/details.md",
+          "target": "references/details.md",
+          "sha256": "65ba7c3e5ac0132e1fa4f75fe9776a68cb3c14b60d2b504f63e3ffad781e5723"
+        },
+        {
+          "path": "LICENSE",
+          "target": "LICENSE.txt",
+          "sha256": "f89abb55d9f073f38f1703e4518f0613c788c6174be7f13b8dfe48a1c076c746"
+        }
+      ]
+    },
+    {
+      "name": "github-actions-templates",
+      "capability": "Настройка CI/CD GitHub Actions",
+      "repo": "wshobson/agents",
+      "commit": "686b028124a874656895023872be5d02966b29bd",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "plugins/cicd-automation/skills/github-actions-templates/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "83f25377722bc5ee2a3890a6907b3b4ffce9f3d7efc876a2256d99be615932e9"
+        },
+        {
+          "path": "LICENSE",
+          "target": "LICENSE.txt",
+          "sha256": "f89abb55d9f073f38f1703e4518f0613c788c6174be7f13b8dfe48a1c076c746"
+        }
+      ]
+    },
+    {
+      "name": "wcag-audit-patterns",
+      "capability": "Аудит доступности веб-интерфейсов WCAG",
+      "repo": "wshobson/agents",
+      "commit": "686b028124a874656895023872be5d02966b29bd",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "plugins/accessibility-compliance/skills/wcag-audit-patterns/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "753a995bea37d8b883a73c7933310ccccb2d863c360c0b3975ae0037f620e27b"
+        },
+        {
+          "path": "plugins/accessibility-compliance/skills/wcag-audit-patterns/references/details.md",
+          "target": "references/details.md",
+          "sha256": "621ef14a9b3797bca654e81cea048938fe7a264465560bc71daef1c4a2b71062"
+        },
+        {
+          "path": "LICENSE",
+          "target": "LICENSE.txt",
+          "sha256": "f89abb55d9f073f38f1703e4518f0613c788c6174be7f13b8dfe48a1c076c746"
+        }
+      ]
+    },
+    {
+      "name": "python-packaging",
+      "capability": "Сборка и упаковка Python-проектов",
+      "repo": "wshobson/agents",
+      "commit": "686b028124a874656895023872be5d02966b29bd",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "plugins/python-development/skills/python-packaging/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "744653d7bca3b0cfcb50155a3bb9ef56c7aba7eb4923091d07e75171261e5b49"
+        },
+        {
+          "path": "plugins/python-development/skills/python-packaging/references/advanced-patterns.md",
+          "target": "references/advanced-patterns.md",
+          "sha256": "598e75519ce9cfd44e3a47ee9ed829cd23509ba16b99d09a4737cc807c47ce64"
+        },
+        {
+          "path": "plugins/python-development/skills/python-packaging/references/details.md",
+          "target": "references/details.md",
+          "sha256": "4bf009076d1e89cd2bf9bfffeea645095f10cd88f8fcc8b03c137303ebef27dc"
+        },
+        {
+          "path": "LICENSE",
+          "target": "LICENSE.txt",
+          "sha256": "f89abb55d9f073f38f1703e4518f0613c788c6174be7f13b8dfe48a1c076c746"
+        }
+      ]
+    },
+    {
+      "name": "javascript-testing-patterns",
+      "capability": "Модульные и интеграционные тесты JavaScript/TypeScript",
+      "repo": "wshobson/agents",
+      "commit": "686b028124a874656895023872be5d02966b29bd",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "plugins/javascript-typescript/skills/javascript-testing-patterns/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "d99e1d7344ca7b87395c7e49f6c635ea67fe16d57f4698d72c78d405020f5782"
+        },
+        {
+          "path": "plugins/javascript-typescript/skills/javascript-testing-patterns/references/advanced-testing-patterns.md",
+          "target": "references/advanced-testing-patterns.md",
+          "sha256": "c7aece88f868bb54b57cc7ea2ca87d3df0868ab32f974c22af247bb047ea353f"
+        },
+        {
+          "path": "LICENSE",
+          "target": "LICENSE.txt",
+          "sha256": "f89abb55d9f073f38f1703e4518f0613c788c6174be7f13b8dfe48a1c076c746"
+        }
+      ]
+    },
+    {
+      "name": "karpathy-guidelines",
+      "capability": "Простые точечные изменения и проверяемые критерии",
+      "repo": "multica-ai/andrej-karpathy-skills",
+      "commit": "2c606141936f1eeef17fa3043a72095b4765b9c2",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "skills/karpathy-guidelines/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "6e22cc54cb02a5e98ae42d06d9d7292db0c1b43894831b32879beb0166b2aea7"
+        }
+      ],
+      "aliases": [
+        "andrej-karpathy-skills"
+      ]
+    },
+    {
+      "name": "i18n-sync",
+      "capability": "Синхронизация переводов i18n",
+      "repo": "affaan-m/ECC",
+      "commit": "88e768f5966094ce7ee163d205ce61c0a566ae31",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "skills/i18n-sync/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "05fc3e2ae72c2f55cc44fa0e9531688c1112081037d628e1124fd5bf40825325"
+        },
+        {
+          "path": "LICENSE",
+          "target": "LICENSE.txt",
+          "sha256": "326146379f01bb137c0a5d3c54770c1aa31076705c8b88a7f6b26a460f6221b2"
+        }
+      ]
+    },
+    {
+      "name": "content-hash-cache-pattern",
+      "capability": "Кэширование по хешу содержимого",
+      "repo": "affaan-m/ECC",
+      "commit": "88e768f5966094ce7ee163d205ce61c0a566ae31",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "skills/content-hash-cache-pattern/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "c0242ee2fcb5c096d0625cb6957481fce2266e92985036795f5b5c13c329d802"
+        },
+        {
+          "path": "LICENSE",
+          "target": "LICENSE.txt",
+          "sha256": "326146379f01bb137c0a5d3c54770c1aa31076705c8b88a7f6b26a460f6221b2"
+        }
+      ]
+    },
+    {
+      "name": "python-testing-patterns",
+      "capability": "Модульные и интеграционные тесты Python",
+      "repo": "wshobson/agents",
+      "commit": "686b028124a874656895023872be5d02966b29bd",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "plugins/python-development/skills/python-testing-patterns/SKILL.md",
+          "target": "SKILL.md",
+          "sha256": "a1020718f31629c2a5b20731cad1804dbb81b18800495c5cebdf16e6cac9c175"
+        },
+        {
+          "path": "plugins/python-development/skills/python-testing-patterns/references/advanced-patterns.md",
+          "target": "references/advanced-patterns.md",
+          "sha256": "f560ee8b3cffc0fe971e78269bed21dc74f541c2056eae58d34259d9e537176a"
+        },
+        {
+          "path": "plugins/python-development/skills/python-testing-patterns/references/details.md",
+          "target": "references/details.md",
+          "sha256": "39411069cafe265c7000e9a605aa3c17448981756799f3981137ed2d9cc24c20"
+        },
+        {
+          "path": "LICENSE",
+          "target": "LICENSE.txt",
+          "sha256": "f89abb55d9f073f38f1703e4518f0613c788c6174be7f13b8dfe48a1c076c746"
+        }
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "ryo-handoff",
+      "capability": "Передача контекста работы в другой сеанс",
+      "content": "---\ndescription: Краткая сводка текущей работы для следующего сеанса без записи файлов.\n---\nПодготовь в чате краткую передачу дела: цель, что изменено, чем проверено, что ещё неизвестно и следующий шаг. Отделяй факты от предположений. Не запускай инструменты, не записывай файлы, не включай секреты и личные данные.\nТема или акцент: $ARGUMENTS\n",
+      "sha256": "e81ccab2bf2b350c273762c8b5eeabf21955fc25ef9b797732a47b45dd05b27c",
+      "source": "https://github.com/outthiGOD/ryo/blob/7709ef2a4ca293304786189560475ac9e8677683/src/ryo/addons.py"
+    }
+  ],
+  "mcp": [
+    {
+      "name": "time",
+      "capability": "Точное локальное время и конвертация часовых поясов",
+      "source": "https://github.com/modelcontextprotocol/servers/tree/27190e142ff46b7795382ebdb54bff916d751726/src/time",
+      "version": "2026.12.18",
+      "license": "MIT",
+      "aliases": [
+        "ryo-time",
+        "mcp-time",
+        "mcp-server-time"
+      ],
+      "package_markers": [
+        "mcp-server-time",
+        "ryo-time",
+        "/mcp-time/"
+      ],
+      "spec": {
+        "command": "mcp-server-time",
+        "args": []
+      }
+    },
+    {
+      "name": "context7",
+      "capability": "Актуальная документация библиотек через внешний сервис",
+      "source": "https://github.com/upstash/context7/tree/3925157a3b3e931f5e8fc8538d2c6ba73568f2b8",
+      "license": "MIT",
+      "aliases": [
+        "context-7"
+      ],
+      "spec": {
+        "url": "https://mcp.context7.com/mcp"
+      },
+      "package_markers": [
+        "@upstash/context7-mcp"
+      ]
+    }
+  ]
+}
