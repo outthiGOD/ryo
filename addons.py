@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Install reviewed FreeHand extensions from a content-pinned GitHub catalog.
 
-No fetched skill code is executed. Local Time is installed from locked wheels;
-remote Context7 requires a separate explicit request.
+No fetched skill code is executed. Local Time and MarkItDown are installed from locked wheels by default;
+Context7 and Context Mode require a separate explicit request.
 """
 from __future__ import annotations
 
@@ -521,10 +521,10 @@ def main(argv=None):
                     install_skill(entry, state)
                 for entry in data["commands"]:
                     install_command(entry, state)
-                time = next(e for e in data["mcp"] if e["name"] == "time")
-                if "time" not in state["disabled"]:
-                    enable(time, state)
-                print("Time подключается локально, без внешнего порта. Context7, Context Mode и MarkItDown включаются отдельно через enable <имя>.")
+                for name in ("time", "markitdown"):
+                    if name not in state["disabled"]:
+                        enable(next(e for e in data["mcp"] if e["name"] == name), state)
+                print("Time и MarkItDown подключаются локально по умолчанию. Context7 и Context Mode включаются отдельно через enable <имя>.")
             elif args.action == "uninstall":
                 uninstall(state)
             elif args.action == "list":
@@ -533,7 +533,7 @@ def main(argv=None):
                     for entry in data[kind]:
                         name = entry["name"]
                         if kind == "mcp":
-                            status = "подключён" if name in servers else "доступен по выбору"
+                            status = "подключён" if name in servers else ("отключён" if name in state["disabled"] else ("по умолчанию" if name in {"time", "markitdown"} else "доступен по выбору"))
                         else:
                             target = home() / (f"skills/{name}/SKILL.md" if kind == "skills" else f"commands/{name}.md")
                             status = "есть" if target.is_file() else "не установлен"

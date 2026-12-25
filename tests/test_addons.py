@@ -44,6 +44,14 @@ class AddonsTests(unittest.TestCase):
         self.time.install_time.return_value = str(self.exe)
         p = patch.object(a, "time_module", return_value=self.time)
         p.start(); self.addCleanup(p.stop)
+        self.mark_exe=a.markitdown_executable()
+        self.mark_exe.parent.mkdir(parents=True)
+        self.mark_exe.write_text("#!/bin/sh\n")
+        self.mark_exe.chmod(0o700)
+        self.markitdown=Mock()
+        self.markitdown.install_markitdown.return_value=str(self.mark_exe)
+        p=patch.object(a,"markitdown_module",return_value=self.markitdown)
+        p.start(); self.addCleanup(p.stop)
 
     def run_action(self, *args, status=0):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -56,12 +64,13 @@ class AddonsTests(unittest.TestCase):
         self.run_action("install")
         self.assertEqual((a.home()/"skills/unique-skill/SKILL.md").read_bytes(), self.payload)
         self.assertEqual((a.home()/"commands/handoff.md").read_text(), self.command)
-        self.assertEqual(self.read()["mcp_servers"], {"time": {"command": str(self.exe), "args": []}})
+        self.assertEqual(self.read()["mcp_servers"], {"time": {"command": str(self.exe), "args": []}, "markitdown": {"command": str(self.mark_exe), "args": []}})
         for key in ("provider", "auth", "notes"):
             self.assertEqual(self.read()[key], self.config[key])
         self.run_action("install")
         self.assertEqual(self.fetch.call_count, 1)
         self.time.install_time.assert_called_once()
+        self.markitdown.install_markitdown.assert_called_once()
         self.run_action("uninstall")
         self.assertEqual(self.read(), self.config)
         self.assertFalse((a.home()/"skills/unique-skill").exists())
@@ -71,7 +80,7 @@ class AddonsTests(unittest.TestCase):
         self.run_action("install")
         self.run_action("disable", "time")
         self.run_action("install")
-        self.assertEqual(self.read()["mcp_servers"], {})
+        self.assertEqual(self.read()["mcp_servers"], {"markitdown": {"command": str(self.mark_exe), "args": []}})
         self.run_action("enable", "context7")
         self.assertIn("context7", self.read()["mcp_servers"])
         self.run_action("enable", "time")
@@ -103,57 +112,52 @@ class AddonsTests(unittest.TestCase):
             self.run_action("enable","context-mode")
             context.install_context.assert_called_once()
 
-    def test_markitdown_opt_in_and_duplicate_guard(self):
+    def test_markitdown_default_disable_persists_and_reenable(self):
         self.run_action("install")
-        self.assertNotIn("markitdown", self.read()["mcp_servers"])
-        component=Mock()
-        exe=a.markitdown_executable()
-        exe.parent.mkdir(parents=True)
-        exe.write_text("#!/bin/sh\n")
-        exe.chmod(0o700)
-        component.install_markitdown.return_value=str(exe)
-        with patch.object(a,"markitdown_module",return_value=component):
-            self.run_action("enable","markitdown")
-            self.run_action("enable","markitdown")
-            component.install_markitdown.assert_called_once()
-            self.assertEqual(self.read()["mcp_servers"]["markitdown"]["command"],str(exe))
-            self.run_action("disable","markitdown")
-            self.assertNotIn("markitdown",self.read()["mcp_servers"])
-            component.uninstall_markitdown.assert_called_once()
-        cfg=self.read()
-        cfg["mcp_servers"]["existing-converter"]={"command":"uvx","args":["markitdown-mcp"]}
-        self.profile.write_text(json.dumps(cfg))
-        with patch.object(a,"markitdown_module",return_value=component):
-            self.run_action("enable","markitdown")
-            component.install_markitdown.assert_called_once()
+        self.assertEqual(self.read()["mcp_servers"]["markitdown"]["command"],str(self.mark_exe))
+        self.run_action("install")
+        self.markitdown.install_markitdown.assert_called_once()
+        self.run_action("disable","markitdown")
+        self.assertNotIn("markitdown",self.read()["mcp_servers"])
+        self.markitdown.uninstall_markitdown.assert_called_once()
+        self.run_action("install")
+        self.assertNotIn("markitdown",self.read()["mcp_servers"])
+        self.markitdown.install_markitdown.assert_called_once()
+        self.run_action("enable","markitdown")
+        self.assertEqual(self.markitdown.install_markitdown.call_count,2)
+        self.assertIn("markitdown",self.read()["mcp_servers"])
+
+    def test_markitdown_does_not_duplicate_existing_converter(self):
+        self.config["mcp_servers"]["existing-converter"]={"command":"uvx","args":["markitdown-mcp"]}
+        self.profile.write_text(json.dumps(self.config))
+        self.run_action("install")
+        self.assertNotIn("markitdown",self.read()["mcp_servers"])
+        self.markitdown.install_markitdown.assert_not_called()
+        self.run_action("enable","markitdown")
+        self.markitdown.install_markitdown.assert_not_called()
+        self.run_action("uninstall")
+        self.assertEqual(self.read(),self.config)
 
     def test_user_reference_to_managed_runtime_is_preserved(self):
         self.run_action("install")
-        component=Mock()
-        exe=a.markitdown_executable()
-        exe.parent.mkdir(parents=True)
-        exe.write_text("#!/bin/sh\n")
-        exe.chmod(0o700)
-        component.install_markitdown.return_value=str(exe)
-        with patch.object(a,"markitdown_module",return_value=component):
-            self.run_action("enable","markitdown")
-            cfg=self.read()
-            python=exe.parent/"venv/bin/python"
-            python.parent.mkdir(parents=True)
-            python.symlink_to("/usr/bin/python3")
-            cfg["mcp_servers"]["custom"]={"command":str(python),"args":["my_tool.py"]}
-            self.profile.write_text(json.dumps(cfg))
-            self.run_action("disable","markitdown")
-            self.run_action("uninstall")
-            self.assertIn("custom",self.read()["mcp_servers"])
-            component.uninstall_markitdown.assert_not_called()
+        exe=self.mark_exe
+        cfg=self.read()
+        python=exe.parent/"venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to("/usr/bin/python3")
+        cfg["mcp_servers"]["custom"]={"command":str(python),"args":["my_tool.py"]}
+        self.profile.write_text(json.dumps(cfg))
+        self.run_action("disable","markitdown")
+        self.run_action("uninstall")
+        self.assertIn("custom",self.read()["mcp_servers"])
+        self.markitdown.uninstall_markitdown.assert_not_called()
         self.assertTrue(a.runtime_referenced({"a":{"command":"python","args":[f"--file={exe.parent/'settings.json'}"]}},exe.parent))
 
     def test_existing_semantic_aliases_skip(self):
         other = a.home()/"skills/other-name/SKILL.md"
         other.parent.mkdir(parents=True)
         other.write_bytes(self.payload)
-        self.config["mcp_servers"] = {"ryo-time": {"command": "python", "args": ["-m", "ryo.mcp", "ryo-time"]}, "docs": {"command": "npx", "args": ["-y", "@upstash/context7-mcp@2.0.0"]}}
+        self.config["mcp_servers"] = {"ryo-time": {"command": "python", "args": ["-m", "ryo.mcp", "ryo-time"]}, "docs": {"command": "npx", "args": ["-y", "@upstash/context7-mcp@2.0.0"]}, "converter": {"command":"uvx","args":["markitdown-mcp"]}}
         self.profile.write_text(json.dumps(self.config))
         self.run_action("install")
         self.run_action("enable", "context7")
@@ -173,6 +177,7 @@ class AddonsTests(unittest.TestCase):
         self.profile.write_text(json.dumps(cfg))
         self.run_action("uninstall")
         self.assertEqual(skill.read_text(), "personal")
+        del cfg["mcp_servers"]["markitdown"]
         self.assertEqual(self.read(), cfg)
 
     def test_fetch_failure_keeps_profile_and_unpublished_skill(self):
@@ -181,6 +186,7 @@ class AddonsTests(unittest.TestCase):
         self.assertFalse((a.home()/"skills/unique-skill").exists())
         self.assertEqual(self.read(), self.config)
         self.time.install_time.assert_not_called()
+        self.markitdown.install_markitdown.assert_not_called()
 
     def test_symlink_and_invalid_config_refusal(self):
         elsewhere = self.home/"other"
